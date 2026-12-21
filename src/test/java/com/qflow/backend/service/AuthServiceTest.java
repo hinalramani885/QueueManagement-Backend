@@ -282,6 +282,42 @@ class AuthServiceTest {
     }
 
     @Test
+    void registerAdminMixedCaseEmailMatchesTokenAndNormalizes() {
+        registerRequest.setRole(Role.ADMIN);
+        registerRequest.setToken("ADMIN_TOKEN");
+        registerRequest.setEmail("  JaNe@Example.COM ");
+        validAdminToken.setCreatedForEmail("jane@example.com");
+
+        when(userRepository.existsByEmail("jane@example.com")).thenReturn(false);
+        when(tokenRepository.findByTokenValue("ADMIN_TOKEN")).thenReturn(Optional.of(validAdminToken));
+        when(passwordEncoder.encode(registerRequest.getPassword())).thenReturn("encodedPassword");
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        doNothing().when(otpRepository).deleteByEmail("jane@example.com");
+        doNothing().when(emailService).sendVerificationOtpEmail(eq("jane@example.com"), anyString());
+
+        String result = authService.register(registerRequest);
+
+        assertEquals("User registered successfully! Please verify your email.", result);
+        verify(userRepository).save(argThat(u -> "jane@example.com".equals(u.getEmail())));
+        verify(tokenRepository).save(argThat(Token::isUsed));
+    }
+
+    @Test
+    void registerAdminUserSaveFailureDoesNotBurnToken() {
+        registerRequest.setRole(Role.ADMIN);
+        registerRequest.setToken("ADMIN_TOKEN");
+
+        when(userRepository.existsByEmail("jane@example.com")).thenReturn(false);
+        when(tokenRepository.findByTokenValue("ADMIN_TOKEN")).thenReturn(Optional.of(validAdminToken));
+        when(passwordEncoder.encode(registerRequest.getPassword())).thenReturn("encodedPassword");
+        when(userRepository.save(any(User.class))).thenThrow(new RuntimeException("DB write failed"));
+
+        assertThrows(RuntimeException.class, () -> authService.register(registerRequest));
+        assertFalse(validAdminToken.isUsed());
+        verify(tokenRepository, never()).save(any());
+    }
+
+    @Test
     void registerInvalidToken() {
         registerRequest.setRole(Role.ADMIN);
         registerRequest.setToken("INVALID");

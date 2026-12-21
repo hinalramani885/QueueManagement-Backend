@@ -445,12 +445,17 @@ class PaymentServiceTest {
 
     @Test
     void payerDetailsValidation() {
-        PayerDetails d = PayerDetails.of(" Asha ", "98765-43210", "Asha.P@OKSBI", "UPI");
+        PayerDetails d = PayerDetails.of(" Asha ", "9876543210", "Asha.P@OKSBI", "UPI");
         assertEquals(new PayerDetails("Asha", "9876543210", "asha.p@oksbi", "upi"), d);
         assertEquals(PayerDetails.EMPTY, PayerDetails.of(null, " ", "", null));
         assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, null, "no-at-sign", null));
         assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, null, "a@1bank", null));
         assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, "12345", null, null));
+        assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, "5876543210", null, null));
+        assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, "0876543210", null, null));
+        assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, "98765-43210", null, null));
+        assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, "+919876543210", null, null));
+        assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, "98765432101", null, null));
         assertEquals(new PayerDetails(null, null, null, "upi"), PayerDetails.of(null, null, null, "upi"));
         assertThrows(IllegalArgumentException.class, () -> PayerDetails.of(null, null, null, "bitcoin"));
     }
@@ -530,5 +535,31 @@ class PaymentServiceTest {
         Token token = paymentService.generateToken("p@gmail.com", "1_MONTH", Role.PROVIDER, true, "admin1", "place1");
         assertEquals("place1", token.getPlaceId());
         assertEquals("admin1", token.getCreatedByAdminId());
+    }
+
+    @Test
+    void createOrderMissingCredentialsThrowsIllegalState() {
+        ReflectionTestUtils.setField(paymentService, "RAZORPAY_KEY", "  ");
+        ReflectionTestUtils.setField(paymentService, "RAZORPAY_SECRET", "");
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> paymentService.createOrder("admin@test.com", Role.ADMIN, "1_MONTH", null));
+        assertTrue(ex.getMessage().contains("RAZORPAY_KEY"));
+    }
+
+    @Test
+    void createOrderNormalizesEmailAndTrimsCredentials() throws Exception {
+        ReflectionTestUtils.setField(paymentService, "RAZORPAY_KEY", " rzp_test_abc ");
+        ReflectionTestUtils.setField(paymentService, "RAZORPAY_SECRET", " test_secret ");
+        OrderClient mockOrderClient = mock(OrderClient.class);
+        Order mockOrder = mock(Order.class);
+        when(mockOrder.get("id")).thenReturn("order_norm");
+        when(mockOrderClient.create(any(JSONObject.class))).thenReturn(mockOrder);
+
+        try (MockedConstruction<RazorpayClient> mocked = mockConstruction(RazorpayClient.class,
+                (mock, context) -> mock.orders = mockOrderClient)) {
+            paymentService.createOrder("  Admin@Test.COM ", Role.ADMIN, "1_MONTH", null);
+            verify(paymentRepository).save(argThat(p -> "admin@test.com".equals(p.getCreatedForEmail())));
+        }
     }
 }

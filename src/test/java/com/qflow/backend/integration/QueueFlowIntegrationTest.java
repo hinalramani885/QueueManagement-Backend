@@ -69,7 +69,7 @@ public class QueueFlowIntegrationTest extends BaseIntegrationTest {
         userReq.setName("Test User");
         userReq.setEmail("user@example.com");
         userReq.setPassword("Password123");
-        userReq.setPhoneNumber("1234567890");
+        userReq.setPhoneNumber("9123456780");
         userReq.setRole(Role.USER);
         ResponseEntity<String> userRegResponse = restTemplate.postForEntity("/api/auth/register", userReq, String.class);
         assertThat(userRegResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -163,7 +163,7 @@ public class QueueFlowIntegrationTest extends BaseIntegrationTest {
         providerReq.setName("Provider User");
         providerReq.setEmail("provider@example.com");
         providerReq.setPassword("ProvPass123");
-        providerReq.setPhoneNumber("5551234567");
+        providerReq.setPhoneNumber("8551234567");
         providerReq.setRole(Role.PROVIDER);
         providerReq.setToken(providerPurchaseToken.getTokenValue());
         providerReq.setPlaceId(placeId);

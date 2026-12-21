@@ -34,11 +34,12 @@ public class AuthService {
     private final AuditLogService auditLogService;
 
     public JwtResponse login(LoginRequest request) {
-        log.info("Login attempt for email: {}", request.getEmail());
+        String email = normalizeEmail(request.getEmail());
+        log.info("Login attempt for email: {}", email);
 
-        User user = userRepository.findByEmail(request.getEmail())
+        User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> {
-                    log.warn("Login failed - User not found: {}", request.getEmail());
+                    log.warn("Login failed - User not found: {}", email);
                     throw new RuntimeException("Invalid credentials");
                 });
 
@@ -79,10 +80,11 @@ public class AuthService {
         );
     }
     public String register(RegisterRequest request) {
-        log.info("Registration attempt for email: {} | Role: {}", request.getEmail(), request.getRole());
+        String email = normalizeEmail(request.getEmail());
+        log.info("Registration attempt for email: {} | Role: {}", email, request.getRole());
 
-        if (userRepository.existsByEmail(request.getEmail())) {
-            log.warn("Registration failed - Email already registered: {}", request.getEmail());
+        if (userRepository.existsByEmail(email)) {
+            log.warn("Registration failed - Email already registered: {}", email);
             throw new RuntimeException("Email already registered");
         }
 
@@ -96,7 +98,7 @@ public class AuthService {
 
             token = tokenRepository.findByTokenValue(request.getToken())
                     .orElseThrow(() -> {
-                        log.error("Registration failed - Invalid token for email: {}", request.getEmail());
+                        log.error("Registration failed - Invalid token for email: {}", email);
                         return new InvalidTokenException("Invalid token");
                     });
 
@@ -116,15 +118,11 @@ public class AuthService {
                 throw new InvalidTokenException("Token not valid for this role");
             }
 
-            if (!token.getCreatedForEmail().equals(request.getEmail())) {
+            if (token.getCreatedForEmail() == null || !token.getCreatedForEmail().trim().equalsIgnoreCase(email)) {
                 log.error("Registration failed - Token tied to different email. Expected: {}, Provided: {}",
-                        token.getCreatedForEmail(), request.getEmail());
+                        token.getCreatedForEmail(), email);
                 throw new InvalidTokenException("Token is tied to a different email");
             }
-
-            token.setUsed(true);
-            tokenRepository.save(token);
-            log.debug("Token {} marked as used for {}", token.getTokenValue(), request.getEmail());
         }
 
         // Build user preferences
@@ -173,7 +171,7 @@ public class AuthService {
         // Build user – isVerified is always false initially
         User user = User.builder()
                 .name(request.getName())
-                .email(request.getEmail())
+                .email(email)
                 .password(passwordEncoder.encode(request.getPassword()))
                 .phoneNumber(request.getPhoneNumber())
                 .role(request.getRole())
@@ -189,13 +187,20 @@ public class AuthService {
 
         userRepository.save(user);
 
+        // Mark token as used only after the user account is persisted so a save failure never burns a paid token
+        if (token != null) {
+            token.setUsed(true);
+            tokenRepository.save(token);
+            log.debug("Token {} marked as used for {}", token.getTokenValue(), email);
+        }
+
         // Send verification OTP for ALL roles
-        sendVerificationOtp(request.getEmail());
+        sendVerificationOtp(email);
 
         log.info("Registration successful for email: {} | Role: {}", user.getEmail(), user.getRole());
 
         Map<String, Object> details = new HashMap<>();
-        details.put("email", request.getEmail());
+        details.put("email", email);
         details.put("role", request.getRole().name());
         auditLogService.logEvent("USER_REGISTERED", "User registered with role: " + request.getRole(), details);
         return "User registered successfully! Please verify your email.";
@@ -221,8 +226,9 @@ public class AuthService {
     }
 
     public String verifyEmail(String email, String otp) {
-        log.info("Verifying email {} with OTP", email);
-        Optional<OtpDocument> otpDocOpt = otpRepository.findByEmail(email);
+        String normalizedEmail = normalizeEmail(email);
+        log.info("Verifying email {} with OTP", normalizedEmail);
+        Optional<OtpDocument> otpDocOpt = otpRepository.findByEmail(normalizedEmail);
         if (otpDocOpt.isEmpty()) {
             throw new RuntimeException("OTP not found or expired");
         }
@@ -234,24 +240,29 @@ public class AuthService {
             throw new RuntimeException("OTP expired");
         }
 
-        User user = userRepository.findByEmail(email)
+        User user = userRepository.findByEmail(normalizedEmail)
                 .orElseThrow(() -> new RuntimeException("User not found"));
         user.setIsVerified(true);
         userRepository.save(user);
 
         otpRepository.delete(otpDoc);
-        log.info("Email {} verified successfully", email);
+        log.info("Email {} verified successfully", normalizedEmail);
         return "Email verified successfully";
     }
 
     public String resendVerificationOtp(String email) {
-        log.info("Resending verification OTP to {}", email);
-        User user = userRepository.findByEmail(email)
+        String normalizedEmail = normalizeEmail(email);
+        log.info("Resending verification OTP to {}", normalizedEmail);
+        User user = userRepository.findByEmail(normalizedEmail)
                 .orElseThrow(() -> new RuntimeException("User not found"));
         if (user.getIsVerified()) {
             throw new RuntimeException("User already verified");
         }
-        sendVerificationOtp(email);
+        sendVerificationOtp(normalizedEmail);
         return "Verification OTP resent";
+    }
+
+    private static String normalizeEmail(String email) {
+        return email == null ? null : email.trim().toLowerCase(Locale.ROOT);
     }
     }

@@ -84,7 +84,7 @@ class AuthControllerTest {
         request.setName("John Doe");
         request.setEmail("john@example.com");
         request.setPassword("Password123");
-        request.setPhoneNumber("1234567890");
+        request.setPhoneNumber("9876543210");
         request.setRole(Role.USER);
 
         when(authService.register(any(RegisterRequest.class)))
@@ -116,7 +116,7 @@ class AuthControllerTest {
         request.setName("John Doe");
         request.setEmail("existing@example.com");
         request.setPassword("Password123");
-        request.setPhoneNumber("1234567890");
+        request.setPhoneNumber("9876543210");
         request.setRole(Role.USER);
 
         when(authService.register(any(RegisterRequest.class)))

@@ -10,8 +10,8 @@ public class UserProfileUpdateRequest {
     @Schema(description = "New name", example = "John Doe")
     private String name;
 
-    @Pattern(regexp = "^\\+?[0-9\\s-]{10,15}$", message = "Phone number is not valid")
-    @Schema(description = "New phone number", example = "+1234567890")
+    @Pattern(regexp = "^[6-9]\\d{9}$", message = "Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9")
+    @Schema(description = "New 10-digit mobile number starting with 6, 7, 8, or 9", example = "9876543210")
     private String phoneNumber;
 
     @Schema(description = "New profile image URL (or upload via separate endpoint)", example = "/uploads/user123.jpg")

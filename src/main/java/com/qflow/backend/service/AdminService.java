@@ -1,6 +1,7 @@
 package com.qflow.backend.service;
 
 import com.qflow.backend.dto.*;
+import com.qflow.backend.enums.PaymentStatus;
 import com.qflow.backend.enums.Role;
 import com.qflow.backend.enums.TokenStatus;
 import com.qflow.backend.exception.AccessDeniedException;
@@ -425,6 +426,16 @@ public class AdminService {
                 .collect(Collectors.toList());
     }
 
+    private static String formatPaymentStatus(Payment payment) {
+        if (payment.isPaid()) {
+            return "Completed";
+        }
+        if (payment.getStatus() == PaymentStatus.FAILED) {
+            return "Failed";
+        }
+        return "Pending";
+    }
+
     public List<PaymentHistoryDTO> getEnhancedPaymentHistory(String adminId) {
         List<PaymentHistoryDTO> result = new ArrayList<>();
 
@@ -436,7 +447,7 @@ public class AdminService {
                     .description("Provider token for " + p.getCreatedForEmail())
                     .amount(p.getAmount())
                     .role(p.getRole().name())
-                    .status(p.isPaid() ? "Completed" : "Pending")
+                    .status(formatPaymentStatus(p))
                     .createdAt(p.getCreatedAt())
                     .reference(p.getRazorpayOrderId())
                     .isPaid(p.isPaid())
@@ -453,7 +464,7 @@ public class AdminService {
                         .description("Admin token")
                         .amount(p.getAmount())
                         .role(p.getRole().name())
-                        .status(p.isPaid() ? "Completed" : "Pending")
+                        .status(formatPaymentStatus(p))
                         .createdAt(p.getCreatedAt())
                         .reference(p.getRazorpayOrderId())
                         .isPaid(p.isPaid())

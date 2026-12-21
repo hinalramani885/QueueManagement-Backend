@@ -2,6 +2,7 @@ package com.qflow.backend.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import java.util.List;
@@ -17,8 +18,8 @@ public class ProviderUpdateRequest {
     @Schema(description = "Provider's email address", example = "provider@example.com")
     private String email;
 
-    @Size(min = 10, max = 15, message = "Phone number must be 10-15 characters")
-    @Schema(description = "Provider's phone number", example = "+91 9876543210")
+    @Pattern(regexp = "^[6-9]\\d{9}$", message = "Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9")
+    @Schema(description = "Provider's 10-digit mobile number starting with 6, 7, 8, or 9", example = "9876543210")
     private String phoneNumber;
 
     @Schema(description = "List of place IDs this provider should manage")

@@ -102,7 +102,47 @@ class PaymentControllerTest {
                         .param("email", email)
                         .param("role", Role.ADMIN.name())
                         .param("tokenType", tokenType))
-                .andExpect(status().isInternalServerError());
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.message").value("Payment gateway error. Please try again or check the backend logs for details."));
+    }
+
+    @Test
+    void createOrder_RazorpayAuthFailure_ReturnsActionableMessage() throws Exception {
+        when(paymentService.createOrder(eq(email), eq(Role.ADMIN), eq(tokenType), isNull(), isNull(), eq(PayerDetails.EMPTY)))
+                .thenThrow(new RazorpayException("BAD_REQUEST_ERROR: Authentication failed"));
+
+        mockMvc.perform(post("/api/payment/create-order")
+                        .param("email", email)
+                        .param("role", Role.ADMIN.name())
+                        .param("tokenType", tokenType))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.message").value("Razorpay rejected the API credentials. Verify RAZORPAY_KEY and RAZORPAY_SECRET in the backend .env and restart the server."));
+    }
+
+    @Test
+    void createOrder_WithAdminIdUnauthenticated_Forbidden() throws Exception {
+        mockMvc.perform(post("/api/payment/create-order")
+                        .param("email", providerEmail)
+                        .param("role", Role.PROVIDER.name())
+                        .param("tokenType", tokenType)
+                        .param("adminId", adminId))
+                .andExpect(status().isForbidden());
+        verify(paymentService, never()).createOrder(anyString(), any(), anyString(), any(), any(), any(PayerDetails.class));
+    }
+
+    @Test
+    @WithMockUser(username = adminId, roles = "ADMIN")
+    void createOrder_WithMatchingAdmin_Success() throws Exception {
+        when(paymentService.createOrder(eq(providerEmail), eq(Role.PROVIDER), eq(tokenType), eq(adminId), isNull(), eq(PayerDetails.EMPTY)))
+                .thenReturn(mockOrder(orderId, 10000));
+
+        mockMvc.perform(post("/api/payment/create-order")
+                        .param("email", providerEmail)
+                        .param("role", Role.PROVIDER.name())
+                        .param("tokenType", tokenType)
+                        .param("adminId", adminId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.orderId").value(orderId));
     }
 
     // ==================== CONFIRM PAYMENT ====================
@@ -316,7 +356,7 @@ class PaymentControllerTest {
                         .param("role", Role.ADMIN.name())
                         .param("tokenType", tokenType)
                         .param("payerName", "  Asha Patel ")
-                        .param("payerPhone", "98765 43210")
+                        .param("payerPhone", "9876543210")
                         .param("upiId", "Asha.Patel@OKAXIS")
                         .param("preferredMethod", "UPI"))
                 .andExpect(status().isOk())

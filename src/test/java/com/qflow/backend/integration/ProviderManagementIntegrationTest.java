@@ -70,7 +70,7 @@ public class ProviderManagementIntegrationTest extends BaseIntegrationTest {
         adminReq.setName("Admin");
         adminReq.setEmail("admin@test.com");
         adminReq.setPassword("AdminPass123");
-        adminReq.setPhoneNumber("1111111111");
+        adminReq.setPhoneNumber("9111111111");
         adminReq.setRole(Role.ADMIN);
         adminReq.setToken(adminPurchaseToken.getTokenValue());
         restTemplate.postForEntity("/api/auth/register", adminReq, String.class);
@@ -126,7 +126,7 @@ public class ProviderManagementIntegrationTest extends BaseIntegrationTest {
         providerReq.setName("Old Name");
         providerReq.setEmail("provider@test.com");
         providerReq.setPassword("ProviderPass123");
-        providerReq.setPhoneNumber("2222222222");
+        providerReq.setPhoneNumber("8222222222");
         providerReq.setRole(Role.PROVIDER);
         providerReq.setToken(providerPurchaseToken.getTokenValue());
         providerReq.setPlaceId(placeId); // initial place
@@ -149,7 +149,7 @@ public class ProviderManagementIntegrationTest extends BaseIntegrationTest {
         ProviderUpdateRequest updateReq = new ProviderUpdateRequest();
         updateReq.setName("New Name");
         updateReq.setEmail("newemail@test.com");
-        updateReq.setPhoneNumber("3333333333");
+        updateReq.setPhoneNumber("7333333333");
         updateReq.setManagedPlaceIds(List.of(placeId, placeId2));
         updateReq.setIsActive(true);
 
@@ -166,7 +166,7 @@ public class ProviderManagementIntegrationTest extends BaseIntegrationTest {
         ProviderDetailsDTO updated = updateRes.getBody();
         assertThat(updated.getName()).isEqualTo("New Name");
         assertThat(updated.getEmail()).isEqualTo("newemail@test.com");
-        assertThat(updated.getPhoneNumber()).isEqualTo("3333333333");
+        assertThat(updated.getPhoneNumber()).isEqualTo("7333333333");
         assertThat(updated.getManagedPlaceIds()).containsExactlyInAnyOrder(placeId, placeId2);
     }
 

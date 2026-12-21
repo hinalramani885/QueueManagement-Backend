@@ -1,5 +1,6 @@
 package com.qflow.backend.exception;
 
+import com.razorpay.RazorpayException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
@@ -222,6 +223,29 @@ public class GlobalExceptionHandler {
                 request.getRequestURI()
         );
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(error);
+    }
+
+    // Payment gateway exceptions (RazorpayException is a checked Exception)
+    @ExceptionHandler(RazorpayException.class)
+    public ResponseEntity<ApiError> handleRazorpayException(RazorpayException ex, HttpServletRequest request) {
+        String rawMessage = ex.getMessage() != null ? ex.getMessage() : "";
+        log.error("Razorpay error: {} - {}", request.getRequestURI(), rawMessage, ex);
+        String userMessage;
+        String lower = rawMessage.toLowerCase();
+        if (lower.contains("authentication failed") || lower.contains("invalid") && lower.contains("key")) {
+            userMessage = "Razorpay rejected the API credentials. Verify RAZORPAY_KEY and RAZORPAY_SECRET in the backend .env and restart the server.";
+        } else if (lower.contains("bad_request_error")) {
+            userMessage = "Razorpay rejected the payment request. Check payment method settings in your Razorpay Dashboard.";
+        } else {
+            userMessage = "Payment gateway error. Please try again or check the backend logs for details.";
+        }
+        ApiError error = new ApiError(
+                HttpStatus.BAD_GATEWAY.value(),
+                HttpStatus.BAD_GATEWAY.getReasonPhrase(),
+                userMessage,
+                request.getRequestURI()
+        );
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(error);
     }
 
     // Fallback for any other runtime exception
