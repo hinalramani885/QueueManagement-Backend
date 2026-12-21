@@ -1,5 +1,6 @@
 package com.qflow.backend.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -64,6 +65,24 @@ public class QueueToken {
 
     @Field("cancellationReason")
     private String cancellationReason;
+
+    @Field("isGuest")
+    private Boolean isGuest = false;
+
+    @JsonIgnore
+    @Field("guestPhone")
+    private String guestPhone;
+
+    @JsonIgnore
+    @Field("guestEmail")
+    private String guestEmail;
+
+    @Field("entrySource")
+    private String entrySource; // "APP", "QR_GUEST", "MANUAL"
+
+    @JsonIgnore
+    @Field("guestCancelCode")
+    private String guestCancelCode;
 
 
 

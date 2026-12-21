@@ -51,6 +51,18 @@ public class PlaceDTO {
     @Schema(description = "Name of the creator (set by the server)", accessMode = Schema.AccessMode.READ_ONLY)
     private String createdByName;
 
+    @Schema(description = "Unique QR token for this place (generated automatically by the server)", accessMode = Schema.AccessMode.READ_ONLY)
+    private String qrToken;
+
+    @Schema(description = "Whether a QR code has been generated for this place", accessMode = Schema.AccessMode.READ_ONLY)
+    private Boolean hasQrCode;
+
+    @Schema(description = "Timestamp when the place QR code was generated", accessMode = Schema.AccessMode.READ_ONLY)
+    private java.time.LocalDateTime qrGeneratedAt;
+
+    @Schema(description = "URL encoded inside the place QR code", accessMode = Schema.AccessMode.READ_ONLY)
+    private String qrJoinUrl;
+
     @Schema(description = "List of image URLs")
     private List<String> imageUrls;
 
@@ -90,6 +102,9 @@ public class PlaceDTO {
         // Places created before ownership tracking were always created by their admin
         dto.setCreatedBy(place.getCreatedBy() != null ? place.getCreatedBy() : place.getAdminId());
         dto.setCreatedByRole(place.getCreatedByRole() != null ? place.getCreatedByRole() : "ADMIN");
+        dto.setQrToken(place.getQrToken());
+        dto.setHasQrCode(place.getQrToken() != null && !place.getQrToken().isBlank());
+        dto.setQrGeneratedAt(place.getQrGeneratedAt());
         dto.setImageUrls(place.getImageUrls());
         dto.setDescription(place.getDescription());
         dto.setRating(place.getRating());

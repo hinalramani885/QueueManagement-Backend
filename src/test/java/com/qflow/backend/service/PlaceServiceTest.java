@@ -30,6 +30,9 @@ class PlaceServiceTest {
     @Mock
     private AuditLogService auditLogService;
 
+    @Mock
+    private QRCodeService qrCodeService;
+
     @InjectMocks
     private PlaceService placeService;
 
@@ -346,5 +349,22 @@ class PlaceServiceTest {
         legacy.setId("p1");
         when(placeRepository.findById("p1")).thenReturn(Optional.of(legacy)); // no adminId
         assertFalse(placeService.isPlaceOwnedByAdmin("p1", "admin1"));
+    }
+
+    @Test
+    void createPlaceAutomaticallyGeneratesUniqueQrCode() {
+        PlaceDTO dto = PlaceDTO.fromEntity(testPlace);
+        when(qrCodeService.generateUniqueQrToken()).thenReturn("UNIQUEQRTOKEN123");
+        when(qrCodeService.generateQRCodeBase64(contains("UNIQUEQRTOKEN123"), eq(400), eq(400)))
+                .thenReturn("BASE64PNGDATA");
+        when(placeRepository.findByQrToken("UNIQUEQRTOKEN123")).thenReturn(Optional.empty());
+        when(placeRepository.save(any(Place.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Place created = placeService.createPlace(dto, "prov1", "PROVIDER");
+
+        assertEquals("UNIQUEQRTOKEN123", created.getQrToken());
+        assertEquals("BASE64PNGDATA", created.getQrCodeBase64());
+        assertNotNull(created.getQrGeneratedAt());
+        verify(qrCodeService).generateQRCodeBase64(contains("/join/UNIQUEQRTOKEN123"), eq(400), eq(400));
     }
 }

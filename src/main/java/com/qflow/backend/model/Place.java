@@ -71,6 +71,17 @@ public class Place {
     @Field("createdByRole")
     private String createdByRole;    // "ADMIN" or "PROVIDER"
 
+    // ---- Unique QR code generated automatically per place ----
+    @Field("qrToken")
+    @Indexed(unique = true, sparse = true)
+    private String qrToken;
+
+    @Field("qrCodeBase64")
+    private String qrCodeBase64;
+
+    @Field("qrGeneratedAt")
+    private java.time.LocalDateTime qrGeneratedAt;
+
     @Data
     @NoArgsConstructor
     public static class BusinessHours {

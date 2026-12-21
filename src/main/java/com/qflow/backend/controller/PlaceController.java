@@ -1,8 +1,18 @@
 package com.qflow.backend.controller;
 
+import com.qflow.backend.dto.GuestJoinQrRequest;
+import com.qflow.backend.dto.GuestTokenResponse;
 import com.qflow.backend.dto.PlaceDTO;
+import com.qflow.backend.dto.PlaceQrInfoDTO;
+import com.qflow.backend.exception.AccessDeniedException;
+import com.qflow.backend.exception.QueueFullException;
+import com.qflow.backend.exception.QueueInactiveException;
+import com.qflow.backend.exception.ResourceNotFoundException;
+import com.qflow.backend.exception.UserAlreadyInQueueException;
 import com.qflow.backend.model.Place;
 import com.qflow.backend.service.PlaceService;
+import com.qflow.backend.service.QRCodeService;
+import com.qflow.backend.service.QueueService;
 import com.qflow.backend.security.annotations.AdminOnly;
 import com.qflow.backend.security.annotations.AdminOrProviderOnly;
 import com.qflow.backend.security.annotations.ProviderOnly;
@@ -21,14 +31,18 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -41,6 +55,8 @@ public class PlaceController {
 
     private final PlaceService placeService;
     private final CatalogAccessService catalogAccessService;
+    private final QRCodeService qrCodeService;
+    private final QueueService queueService;
 
     @PostMapping
     @AdminOrProviderOnly
@@ -82,7 +98,7 @@ public class PlaceController {
                 catalogAccessService.linkCreatedPlaceToProvider(actor.id(), place.getId());
             }
             log.info("Place created successfully with ID: {}", place.getId());
-            return ResponseEntity.ok(PlaceDTO.fromEntity(place));
+            return ResponseEntity.ok(enrichQrUrl(PlaceDTO.fromEntity(place)));
         } catch (Exception e) {
             log.error("Error creating place: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
@@ -103,9 +119,191 @@ public class PlaceController {
         }
         List<PlaceDTO> places = catalogAccessService.manageablePlacesForProvider(actor.id()).stream()
                 .map(PlaceDTO::fromEntity)
+                .map(this::enrichQrUrl)
                 .collect(Collectors.toList());
         log.info("Returning {} manageable places for provider {}", places.size(), actor.id());
         return ResponseEntity.ok(catalogAccessService.withCreatorDetails(places));
+    }
+
+    @GetMapping("/admin/all-places")
+    @AdminOnly
+    @Operation(summary = "Get ALL places (Admin only)",
+            description = "Returns every place in the system, including places created by independent providers, with creator details.")
+    public ResponseEntity<List<PlaceDTO>> getAllPlacesForAdmin() {
+        List<PlaceDTO> places = placeService.getAllPlaces().stream()
+                .map(PlaceDTO::fromEntity)
+                .map(this::enrichQrUrl)
+                .collect(Collectors.toList());
+        return ResponseEntity.ok(catalogAccessService.withCreatorDetails(places));
+    }
+
+    @GetMapping("/{id}/qr")
+    @AdminOrProviderOnly
+    @Operation(summary = "Get place QR code image (PNG)",
+            description = "Returns the auto-generated ZXing QR code PNG for a place. Only the owning provider or admin can access it.")
+    public ResponseEntity<byte[]> getPlaceQrImage(@PathVariable String id) {
+        CatalogAccessService.Actor actor = currentActor();
+        if (actor == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        ResponseEntity<byte[]> denied = checkPlaceAccess(id, actor, "view QR");
+        if (denied != null) {
+            return denied;
+        }
+        Place place = placeService.ensurePlaceQrCode(placeService.getPlaceById(id));
+        byte[] qrBytes;
+        if (place.getQrCodeBase64() != null && !place.getQrCodeBase64().isBlank()) {
+            qrBytes = Base64.getDecoder().decode(place.getQrCodeBase64());
+        } else {
+            qrBytes = qrCodeService.generateQRCode(placeService.buildJoinUrl(place.getQrToken()), 400, 400);
+        }
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + safeFilename(place.getName()) + "-qr.png\"")
+                .contentType(MediaType.IMAGE_PNG)
+                .body(qrBytes);
+    }
+
+    @GetMapping("/{id}/qr/download")
+    @AdminOrProviderOnly
+    @Operation(summary = "Download place QR code poster (PNG)",
+            description = "Downloads a print-ready PNG poster containing the Place Name, Provider Name, Address, and QR code.")
+    public ResponseEntity<byte[]> downloadPlaceQrPoster(@PathVariable String id) {
+        CatalogAccessService.Actor actor = currentActor();
+        if (actor == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        ResponseEntity<byte[]> denied = checkPlaceAccess(id, actor, "download QR");
+        if (denied != null) {
+            return denied;
+        }
+        Place place = placeService.ensurePlaceQrCode(placeService.getPlaceById(id));
+        PlaceDTO dto = PlaceDTO.fromEntity(place);
+        catalogAccessService.withCreatorDetails(List.of(dto));
+        String providerName = dto.getCreatedByName() != null && !dto.getCreatedByName().isBlank()
+                ? dto.getCreatedByName()
+                : "QFlow Provider";
+        String joinUrl = placeService.buildJoinUrl(place.getQrToken());
+        byte[] poster = qrCodeService.generatePlaceQRPoster(
+                joinUrl,
+                place.getName(),
+                providerName,
+                place.getAddress(),
+                place.getQrToken()
+        );
+        String filename = safeFilename(place.getName()) + "-" + safeFilename(providerName) + "-qr.png";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(MediaType.IMAGE_PNG)
+                .body(poster);
+    }
+
+    @PostMapping("/{id}/qr/regenerate")
+    @AdminOrProviderOnly
+    @Operation(summary = "Regenerate a place's QR code",
+            description = "Issues a new unique QR token and regenerates the QR code image for the place.")
+    public ResponseEntity<PlaceDTO> regeneratePlaceQr(@PathVariable String id) {
+        CatalogAccessService.Actor actor = currentActor();
+        if (actor == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        ResponseEntity<PlaceDTO> denied = checkPlaceAccess(id, actor, "regenerate QR");
+        if (denied != null) {
+            return denied;
+        }
+        Place updated = placeService.regeneratePlaceQrCode(id);
+        PlaceDTO dto = enrichQrUrl(PlaceDTO.fromEntity(updated));
+        catalogAccessService.withCreatorDetails(List.of(dto));
+        return ResponseEntity.ok(dto);
+    }
+
+    // ==================== PUBLIC QR SCAN & GUEST JOIN ====================
+
+    @GetMapping("/qr/{qrToken}/info")
+    @Operation(summary = "Get place and queue info by QR token (public)")
+    public ResponseEntity<?> getPlaceQrInfo(@PathVariable String qrToken) {
+        try {
+            PlaceQrInfoDTO info = queueService.getPlaceQrInfo(qrToken);
+            return ResponseEntity.ok(info);
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error fetching place info for QR token: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not load place information"));
+        }
+    }
+
+    @PostMapping("/qr/{qrToken}/join")
+    @Operation(summary = "Join a queue as a guest via place QR code (public)")
+    public ResponseEntity<?> joinQueueByPlaceQr(
+            @PathVariable String qrToken,
+            @Valid @RequestBody GuestJoinQrRequest request) {
+        try {
+            GuestTokenResponse ticket = queueService.addGuestTokenByPlaceQr(qrToken, request);
+            return ResponseEntity.status(HttpStatus.CREATED).body(ticket);
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (UserAlreadyInQueueException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", e.getMessage()));
+        } catch (QueueInactiveException | QueueFullException | IllegalArgumentException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error joining queue via QR: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Failed to generate token. Please try again."));
+        }
+    }
+
+    @GetMapping("/qr/{qrToken}/ticket/{tokenId}")
+    @Operation(summary = "Get live status of a guest token (public)")
+    public ResponseEntity<?> getGuestTicketStatus(
+            @PathVariable String qrToken,
+            @PathVariable String tokenId) {
+        try {
+            GuestTokenResponse status = queueService.getGuestTicketStatus(qrToken, tokenId);
+            return ResponseEntity.ok(status);
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error fetching guest ticket status: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not load ticket status"));
+        }
+    }
+
+    @DeleteMapping("/qr/{qrToken}/ticket/{tokenId}")
+    @Operation(summary = "Cancel a guest token with its verification code (public)")
+    public ResponseEntity<?> cancelGuestTicket(
+            @PathVariable String qrToken,
+            @PathVariable String tokenId,
+            @RequestParam String ticketCode) {
+        try {
+            GuestTokenResponse cancelled = queueService.cancelGuestToken(qrToken, tokenId, ticketCode);
+            return ResponseEntity.ok(cancelled);
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (AccessDeniedException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error cancelling guest ticket: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not cancel token"));
+        }
+    }
+
+    private PlaceDTO enrichQrUrl(PlaceDTO dto) {
+        if (dto != null && dto.getQrToken() != null && !dto.getQrToken().isBlank()) {
+            dto.setQrJoinUrl(placeService.buildJoinUrl(dto.getQrToken()));
+        }
+        return dto;
+    }
+
+    private String safeFilename(String value) {
+        if (value == null || value.isBlank()) return "qflow";
+        String cleaned = value.trim().replaceAll("[^a-zA-Z0-9_-]+", "-").replaceAll("^-+|-+$", "");
+        return cleaned.isBlank() ? "qflow" : cleaned.toLowerCase();
     }
 
     /**

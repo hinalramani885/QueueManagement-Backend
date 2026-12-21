@@ -317,7 +317,7 @@ public class QueueController {
         }
 
         boolean isTokenOwner = queue.getTokens().stream()
-                .anyMatch(t -> t.getTokenId().equals(tokenId) && t.getUserId().equals(userId));
+                .anyMatch(t -> t.getTokenId().equals(tokenId) && userId.equals(t.getUserId()));
 
         boolean isProviderOrAdmin = queue.getProviderId().equals(userId) ||
                 authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
@@ -508,6 +508,35 @@ public class QueueController {
         } catch (Exception e) {
             log.error("Error approving emergency token: {}", e.getMessage());
             return ResponseEntity.internalServerError().build();
+        }
+    }
+
+    @PostMapping("/{queueId}/manual-token")
+    @AdminOrProviderOnly
+    @Operation(summary = "Manually generate a walk-in token",
+            description = "Allows a provider or admin to manually issue a queue token for a walk-in customer (e.g., someone without a phone).")
+    @ApiResponse(responseCode = "201", description = "Walk-in token created",
+            content = @Content(schema = @Schema(implementation = QueueToken.class)))
+    @ApiResponse(responseCode = "400", description = "Validation error or queue full")
+    @ApiResponse(responseCode = "403", description = "Forbidden")
+    @ApiResponse(responseCode = "404", description = "Queue not found")
+    public ResponseEntity<?> addManualToken(
+            @PathVariable String queueId,
+            @Valid @RequestBody ManualTokenRequest request) {
+        ResponseEntity<?> denied = checkQueueOwnership(queueId);
+        if (denied != null) {
+            return denied;
+        }
+        try {
+            String requesterId = SecurityContextHolder.getContext().getAuthentication().getName();
+            QueueToken token = queueService.addManualToken(queueId, request, requesterId);
+            return ResponseEntity.status(HttpStatus.CREATED).body(token);
+        } catch (com.qflow.backend.exception.QueueFullException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error creating manual token: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Failed to generate manual token"));
         }
     }
 

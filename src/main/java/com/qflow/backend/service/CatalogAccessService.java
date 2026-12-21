@@ -192,7 +192,10 @@ public class CatalogAccessService {
         manageablePlacesForProvider(providerId).forEach(p -> byId.put(p.getId(), p));
         boolean noAssignment = provider.getManagedPlaceIds() == null || provider.getManagedPlaceIds().isEmpty();
         if (noAssignment && provider.getAdminId() != null && !provider.getAdminId().isBlank()) {
-            placeRepository.findByAdminId(provider.getAdminId()).forEach(p -> byId.putIfAbsent(p.getId(), p));
+            // Never leak a place created by ANOTHER provider to this provider; only admin-created places are shared
+            placeRepository.findByAdminId(provider.getAdminId()).stream()
+                    .filter(p -> !"PROVIDER".equalsIgnoreCase(p.getCreatedByRole()) || Objects.equals(p.getCreatedBy(), providerId))
+                    .forEach(p -> byId.putIfAbsent(p.getId(), p));
         }
         return new ArrayList<>(byId.values());
     }
@@ -212,7 +215,10 @@ public class CatalogAccessService {
             return true;
         }
         boolean noAssignment = provider.getManagedPlaceIds() == null || provider.getManagedPlaceIds().isEmpty();
-        return noAssignment && place.getAdminId() != null && place.getAdminId().equals(provider.getAdminId());
+        boolean isAnotherProvidersPlace = "PROVIDER".equalsIgnoreCase(place.getCreatedByRole())
+                && !Objects.equals(place.getCreatedBy(), provider.getId());
+        return noAssignment && !isAnotherProvidersPlace
+                && place.getAdminId() != null && place.getAdminId().equals(provider.getAdminId());
     }
 
     /** Ids of places linked to the provider: owned (created by them) and assigned by an admin. */

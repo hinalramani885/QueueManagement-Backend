@@ -128,6 +128,8 @@ public class SecurityConfig {
                                 "/actuator/health",
                                 "/actuator/prometheus"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/places/qr/*/join").permitAll()
+                        .requestMatchers(HttpMethod.DELETE, "/api/places/qr/*/ticket/*").permitAll()
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/queues/*/add-token-with-details"
@@ -169,6 +171,8 @@ public class SecurityConfig {
                                 "/api/places",
                                 "/api/places/top-rated",
                                 "/api/places/{id}",
+                                "/api/places/qr/*/info",
+                                "/api/places/qr/*/ticket/*",
                                 "/api/places/type/**",
                                 "/api/places/nearby",
                                 "/api/places/paginated",  // new paginated endpoint
@@ -200,6 +204,10 @@ public class SecurityConfig {
                         // Places & services: admins and providers may create/change them; ownership is checked
                         // per item in the controllers (CatalogAccessService). GETs above stay public.
                         .requestMatchers(HttpMethod.GET, "/api/places/provider/**").hasRole("PROVIDER")
+                        .requestMatchers(HttpMethod.GET, "/api/places/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/places/*/qr", "/api/places/*/qr/download").hasAnyRole("ADMIN", "PROVIDER")
+                        .requestMatchers(HttpMethod.POST, "/api/places/*/qr/regenerate").hasAnyRole("ADMIN", "PROVIDER")
+                        .requestMatchers(HttpMethod.POST, "/api/queues/*/manual-token").hasAnyRole("ADMIN", "PROVIDER")
                         .requestMatchers(HttpMethod.GET, "/api/services/admin/**").hasRole("ADMIN")
                         // Admin endpoints
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")

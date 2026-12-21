@@ -6,8 +6,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
 import org.springframework.data.mongodb.repository.Query;
 import java.util.List;
+import java.util.Optional;
 
 public interface PlaceRepository extends MongoRepository<Place, String> {
+    Optional<Place> findByQrToken(String qrToken);
     List<Place> findByAdminId(String adminId);
     List<Place> findByCreatedBy(String createdBy);
     List<Place> findByCreatedByRole(String createdByRole);

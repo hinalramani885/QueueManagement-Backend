@@ -197,6 +197,25 @@ class CatalogAccessServiceTest {
     }
 
     @Test
+    void providerCannotSeeOrRunQueuesAtAnotherProvidersPlaceUnderSameAdmin() {
+        User provB = provider("admin1", List.of());
+        provB.setId("provB");
+        Place provAPlace = place("provAPlace", "admin1", "provA");
+        provAPlace.setCreatedByRole("PROVIDER");
+        Place adminPlace = place("hq", "admin1", "admin1");
+        adminPlace.setCreatedByRole("ADMIN");
+
+        when(userRepository.findById("provB")).thenReturn(Optional.of(provB));
+        when(placeRepository.findByCreatedBy("provB")).thenReturn(List.of());
+        when(placeRepository.findByAdminId("admin1")).thenReturn(List.of(provAPlace, adminPlace));
+
+        List<String> ids = access.queuePlacesForProvider("provB").stream().map(Place::getId).toList();
+        assertEquals(List.of("hq"), ids);
+        assertFalse(access.canRunQueueAt(provB, provAPlace));
+        assertTrue(access.canRunQueueAt(provB, adminPlace));
+    }
+
+    @Test
     void creatorDetailsFillNamesAndLegacyDefaults() {
         User admin = new User();
         admin.setId("admin1");

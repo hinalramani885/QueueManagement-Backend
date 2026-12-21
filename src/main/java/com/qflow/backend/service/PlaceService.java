@@ -6,6 +6,7 @@ import com.qflow.backend.repository.PlaceRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.bson.types.ObjectId;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
@@ -14,6 +15,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.core.geo.GeoJsonPoint;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -24,6 +26,75 @@ public class PlaceService {
 
     private final PlaceRepository placeRepository;
     private final AuditLogService auditLogService;
+    private final QRCodeService qrCodeService;
+
+    @Value("${app.frontend-url:https://localhost:5173}")
+    private String frontendUrl = "https://localhost:5173";
+
+    public String buildJoinUrl(String qrToken) {
+        String base = (frontendUrl == null || frontendUrl.isBlank()) ? "https://localhost:5173" : frontendUrl.trim();
+        if (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base + "/join/" + qrToken;
+    }
+
+    private String generateUniqueToken() {
+        if (qrCodeService == null) {
+            return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        }
+        for (int i = 0; i < 5; i++) {
+            String candidate = qrCodeService.generateUniqueQrToken();
+            if (placeRepository.findByQrToken(candidate).isEmpty()) {
+                return candidate;
+            }
+        }
+        return UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private void assignNewQrCode(Place place) {
+        String token = generateUniqueToken();
+        place.setQrToken(token);
+        place.setQrGeneratedAt(LocalDateTime.now());
+        if (qrCodeService != null) {
+            String joinUrl = buildJoinUrl(token);
+            place.setQrCodeBase64(qrCodeService.generateQRCodeBase64(joinUrl, 400, 400));
+        }
+    }
+
+    /** Ensures legacy places created before automatic QR generation receive a unique QR code. */
+    @CacheEvict(value = {"places", "placesByAdmin"}, allEntries = true)
+    public Place ensurePlaceQrCode(Place place) {
+        if (place.getQrToken() != null && !place.getQrToken().isBlank()
+                && place.getQrCodeBase64() != null && !place.getQrCodeBase64().isBlank()) {
+            return place;
+        }
+        if (place.getQrToken() == null || place.getQrToken().isBlank()) {
+            place.setQrToken(generateUniqueToken());
+        }
+        if (qrCodeService != null) {
+            place.setQrCodeBase64(qrCodeService.generateQRCodeBase64(buildJoinUrl(place.getQrToken()), 400, 400));
+        }
+        place.setQrGeneratedAt(LocalDateTime.now());
+        return placeRepository.save(place);
+    }
+
+    @CacheEvict(value = {"places", "placesByAdmin"}, allEntries = true)
+    public Place regeneratePlaceQrCode(String placeId) {
+        Place place = getPlaceById(placeId);
+        assignNewQrCode(place);
+        Place saved = placeRepository.save(place);
+        Map<String, Object> details = new HashMap<>();
+        details.put("placeId", saved.getId());
+        details.put("adminId", saved.getAdminId());
+        auditLogService.logEvent("PLACE_QR_REGENERATED", "QR code regenerated for place: " + saved.getName(), details);
+        return saved;
+    }
+
+    public Place getPlaceByQrToken(String qrToken) {
+        return placeRepository.findByQrToken(qrToken)
+                .orElseThrow(() -> new com.qflow.backend.exception.ResourceNotFoundException("Place not found for this QR code"));
+    }
 
     @CacheEvict(value = {"places", "placesByAdmin", "services", "servicesByPlace", "queues", "queuesByPlace"}, allEntries = true)
     public Place createPlace(PlaceDTO placeDTO) {
@@ -64,6 +135,7 @@ public class PlaceService {
         place.setIsActive(placeDTO.getIsActive() != null ? placeDTO.getIsActive() : true);
         place.setCreatedBy(creatorId);
         place.setCreatedByRole(creatorRole);
+        assignNewQrCode(place);
 
         Place savedPlace = placeRepository.save(place); // save first
 
