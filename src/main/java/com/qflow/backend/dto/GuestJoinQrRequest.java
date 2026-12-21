@@ -13,8 +13,7 @@ import lombok.NoArgsConstructor;
 @Schema(description = "Request for a customer to join a place's queue after scanning its QR code")
 public class GuestJoinQrRequest {
 
-    @NotBlank(message = "Queue ID is required")
-    @Schema(description = "Selected queue ID at the scanned place")
+    @Schema(description = "Selected queue ID (required for place QR, optional for queue-specific QR)")
     private String queueId;
 
     @NotBlank(message = "Name is required")

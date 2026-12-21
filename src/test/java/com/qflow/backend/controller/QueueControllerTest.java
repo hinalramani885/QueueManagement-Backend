@@ -293,4 +293,57 @@ class QueueControllerTest {
         mockMvc.perform(delete("/api/queues/{queueId}/cancel-token/{tokenId}", queueId, "T-001"))
                 .andExpect(status().isOk());
     }
+
+    // ==================== QUEUE QR CODE ====================
+
+    @Test
+    @WithMockUser(username = providerId, roles = {"PROVIDER"})
+    void getQueueQrAndDownloadPoster_Success() throws Exception {
+        Queue queue = new Queue(providerId, "OPD Queue", "place123", "service123");
+        queue.setId(queueId);
+        queue.setQrToken("QUEUEQR123456789");
+
+        when(queueService.getQueueById(queueId)).thenReturn(queue);
+        when(queueService.getQueueQrPng(queue)).thenReturn(new byte[]{1, 2, 3});
+        when(queueService.getQueueQrPoster(queue)).thenReturn(new byte[]{4, 5, 6});
+        when(queueService.resolveQueueProviderName(queue)).thenReturn("Dr. Patel");
+
+        mockMvc.perform(get("/api/queues/{queueId}/qr", queueId))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "image/png"));
+
+        mockMvc.perform(get("/api/queues/{queueId}/qr/download", queueId))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "image/png"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("attachment;")))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("opd-queue")))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("dr-patel")));
+    }
+
+    @Test
+    void publicGuestCanJoinViaQueueQr() throws Exception {
+        GuestTokenResponse ticket = GuestTokenResponse.builder()
+                .tokenId("queue123-T-001")
+                .shortTokenId("T-001")
+                .queueId(queueId)
+                .customerName("Asha Rao")
+                .status("WAITING")
+                .position(1)
+                .build();
+        when(queueService.addGuestTokenByQueueQr(eq("QUEUEQR123456789"), any())).thenReturn(ticket);
+
+        String body = """
+                {
+                  "name": "Asha Rao",
+                  "phone": "9876543210",
+                  "email": "asha@example.com"
+                }
+                """;
+        mockMvc.perform(post("/api/queues/qr/QUEUEQR123456789/join")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.shortTokenId").value("T-001"))
+                .andExpect(jsonPath("$.customerName").value("Asha Rao"));
+    }
 }

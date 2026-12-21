@@ -130,6 +130,8 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/places/qr/*/join").permitAll()
                         .requestMatchers(HttpMethod.DELETE, "/api/places/qr/*/ticket/*").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/queues/qr/*/join").permitAll()
+                        .requestMatchers(HttpMethod.DELETE, "/api/queues/qr/*/ticket/*").permitAll()
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/queues/*/add-token-with-details"
@@ -182,6 +184,8 @@ public class SecurityConfig {
                                 "/api/queues/all",
                                 "/api/queues/by-place/**",
                                 "/api/queues/by-service/**",
+                                "/api/queues/qr/*/info",
+                                "/api/queues/qr/*/ticket/*",
                                 "/api/queues/{queueId}"
                         ).permitAll()
                         .requestMatchers("/uploads/**").permitAll()
@@ -208,6 +212,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/places/*/qr", "/api/places/*/qr/download").hasAnyRole("ADMIN", "PROVIDER")
                         .requestMatchers(HttpMethod.POST, "/api/places/*/qr/regenerate").hasAnyRole("ADMIN", "PROVIDER")
                         .requestMatchers(HttpMethod.POST, "/api/queues/*/manual-token").hasAnyRole("ADMIN", "PROVIDER")
+                        .requestMatchers(HttpMethod.GET, "/api/queues/*/qr", "/api/queues/*/qr/download").hasAnyRole("ADMIN", "PROVIDER")
+                        .requestMatchers(HttpMethod.POST, "/api/queues/*/qr/regenerate").hasAnyRole("ADMIN", "PROVIDER")
                         .requestMatchers(HttpMethod.GET, "/api/services/admin/**").hasRole("ADMIN")
                         // Admin endpoints
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")

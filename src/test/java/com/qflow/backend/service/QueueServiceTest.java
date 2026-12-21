@@ -68,6 +68,9 @@ class QueueServiceTest {
     private NotificationPreferenceRepository notificationPreferenceRepository;
 
     @Mock
+    private QRCodeService qrCodeService;
+
+    @Mock
     private CatalogAccessService catalogAccessService;
 
     @InjectMocks
@@ -1012,5 +1015,52 @@ class QueueServiceTest {
         Queue cancelled = queueService.cancelToken(queueId, guest.getTokenId(), "Left early");
         assertEquals(TokenStatus.CANCELLED.toString(), cancelled.getTokens().get(0).getStatus());
         verify(userRepository, never()).findById("GUEST-abc");
+    }
+
+    @Test
+    void createNewQueueAutomaticallyGeneratesUniqueQrCode() {
+        when(qrCodeService.generateUniqueQrToken()).thenReturn("QUEUEQRTOKEN1234");
+        when(queueRepository.findByQrToken("QUEUEQRTOKEN1234")).thenReturn(Optional.empty());
+        when(qrCodeService.generateQRCodeBase64("https://localhost:5173/join/queue/QUEUEQRTOKEN1234", 400, 400))
+                .thenReturn("QUEUEQRBASE64");
+        when(queueRepository.save(any(Queue.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Queue created = queueService.createNewQueue(providerId, "Dental Checkup", placeId, serviceId);
+
+        assertEquals("QUEUEQRTOKEN1234", created.getQrToken());
+        assertEquals("QUEUEQRBASE64", created.getQrCodeBase64());
+        assertNotNull(created.getQrGeneratedAt());
+        verify(qrCodeService).generateQRCodeBase64("https://localhost:5173/join/queue/QUEUEQRTOKEN1234", 400, 400);
+    }
+
+    @Test
+    void addGuestTokenByQueueQr_JoinsDirectlyWithoutQueueId() {
+        Place place = new Place();
+        place.setId(placeId);
+        place.setName("Dental Studio");
+        place.setIsActive(true);
+
+        testQueue.setPlaceId(placeId);
+        testQueue.setQrToken("QUEUEQRTOKEN1234");
+        testQueue.setIsActive(true);
+        testQueue.setTokenCounter(0);
+
+        GuestJoinQrRequest req = new GuestJoinQrRequest();
+        req.setName("Meera Shah");
+        req.setPhone("9898989898");
+        req.setEmail("meera@example.com");
+
+        when(queueRepository.findByQrToken("QUEUEQRTOKEN1234")).thenReturn(Optional.of(testQueue));
+        when(placeService.getPlaceById(placeId)).thenReturn(place);
+        when(queueRepository.save(any(Queue.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findById(providerId)).thenReturn(Optional.of(User.builder().id(providerId).name("Dr. Mehta").build()));
+
+        GuestTokenResponse resp = queueService.addGuestTokenByQueueQr("QUEUEQRTOKEN1234", req);
+
+        assertEquals("T-001", resp.getShortTokenId());
+        assertEquals(queueId, resp.getQueueId());
+        assertEquals("Meera Shah", resp.getCustomerName());
+        assertEquals("Dr. Mehta", resp.getProviderName());
+        assertEquals("QR_GUEST", resp.getEntrySource());
     }
 }

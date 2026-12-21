@@ -39,6 +39,14 @@ public class PlaceService {
         return base + "/join/" + qrToken;
     }
 
+    public String buildQueueJoinUrl(String qrToken) {
+        String base = (frontendUrl == null || frontendUrl.isBlank()) ? "https://localhost:5173" : frontendUrl.trim();
+        if (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base + "/join/queue/" + qrToken;
+    }
+
     private String generateUniqueToken() {
         if (qrCodeService == null) {
             return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
