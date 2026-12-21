@@ -62,6 +62,12 @@ class PlaceControllerTest {
     @MockitoBean
     private PlaceService placeService;
 
+    @MockitoBean
+    private com.qflow.backend.service.QRCodeService qrCodeService;
+
+    @MockitoBean
+    private com.qflow.backend.service.QueueService queueService;
+
     @Autowired
     private ObjectMapper objectMapper;
 
@@ -538,5 +544,82 @@ class PlaceControllerTest {
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].id").value("ownPlace"))
                 .andExpect(jsonPath("$[1].id").value("assigned"));
+    }
+
+    @Test
+    @WithMockUser(username = providerId, roles = {"PROVIDER"})
+    void providerDownloadsQrPosterForOwnPlace() throws Exception {
+        Place own = placeCreatedBy("ownPlace", providerId, "PROVIDER");
+        own.setQrToken("QR1234567890ABCD");
+        when(placeRepository.findById("ownPlace")).thenReturn(java.util.Optional.of(own));
+        when(userRepository.findById(providerId)).thenReturn(java.util.Optional.of(provider(providerId, adminId, List.of())));
+        when(placeService.getPlaceById("ownPlace")).thenReturn(own);
+        when(placeService.ensurePlaceQrCode(own)).thenReturn(own);
+        when(placeService.buildJoinUrl("QR1234567890ABCD")).thenReturn("https://localhost:5173/join/QR1234567890ABCD");
+        when(userRepository.findAllById(any())).thenReturn(List.of(provider(providerId, adminId, List.of())));
+        when(qrCodeService.generatePlaceQRPoster(anyString(), eq("Provider Clinic"), eq("Priya Provider"), anyString(), eq("QR1234567890ABCD")))
+                .thenReturn(new byte[]{1, 2, 3, 4});
+
+        mockMvc.perform(get("/api/places/ownPlace/qr/download"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "image/png"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("attachment;")))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("provider-clinic")))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("priya-provider")));
+    }
+
+    @Test
+    @WithMockUser(username = providerId, roles = {"PROVIDER"})
+    void providerCannotViewAnotherProvidersQrCode() throws Exception {
+        when(placeRepository.findById("otherPlace")).thenReturn(java.util.Optional.of(placeCreatedBy("otherPlace", "provider2", "PROVIDER")));
+        when(userRepository.findById(providerId)).thenReturn(java.util.Optional.of(provider(providerId, adminId, List.of())));
+
+        mockMvc.perform(get("/api/places/otherPlace/qr")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/places/otherPlace/qr/download")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithMockUser(username = adminId, roles = {"ADMIN"})
+    void adminListsAllPlacesWithCreatorDetails() throws Exception {
+        Place independentPlace = placeCreatedBy("indPlace", "indProv", "PROVIDER");
+        independentPlace.setAdminId(null);
+        when(placeService.getAllPlaces()).thenReturn(List.of(testPlace, independentPlace));
+        User indProv = provider("indProv", null, List.of());
+        indProv.setName("Independent Owner");
+        when(userRepository.findAllById(any())).thenReturn(List.of(indProv));
+
+        mockMvc.perform(get("/api/places/admin/all-places"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[1].createdByName").value("Independent Owner"));
+    }
+
+    @Test
+    void publicGuestCanJoinQueueViaPlaceQr() throws Exception {
+        com.qflow.backend.dto.GuestTokenResponse ticket = com.qflow.backend.dto.GuestTokenResponse.builder()
+                .tokenId("q1-T-001")
+                .shortTokenId("T-001")
+                .queueId("q1")
+                .placeName("Provider Clinic")
+                .customerName("Rahul Patel")
+                .status("WAITING")
+                .position(1)
+                .build();
+        when(queueService.addGuestTokenByPlaceQr(eq("QR1234567890ABCD"), any())).thenReturn(ticket);
+
+        String body = """
+                {
+                  "queueId": "q1",
+                  "name": "Rahul Patel",
+                  "phone": "9876543210",
+                  "email": "rahul@example.com"
+                }
+                """;
+        mockMvc.perform(post("/api/places/qr/QR1234567890ABCD/join")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.shortTokenId").value("T-001"))
+                .andExpect(jsonPath("$.customerName").value("Rahul Patel"));
     }
 }

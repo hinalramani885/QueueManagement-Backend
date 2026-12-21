@@ -1,10 +1,12 @@
 package com.qflow.backend.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.CompoundIndexes;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 import org.springframework.data.mongodb.core.mapping.Field;
 
@@ -83,6 +85,18 @@ public class Queue {
 
     @Field("autoApproveEmergency")
     private Boolean autoApproveEmergency = false;
+
+    // ---- Unique QR code generated automatically for each queue ----
+    @Field("qrToken")
+    @Indexed(unique = true, sparse = true)
+    private String qrToken;
+
+    @JsonIgnore
+    @Field("qrCodeBase64")
+    private String qrCodeBase64;
+
+    @Field("qrGeneratedAt")
+    private LocalDateTime qrGeneratedAt;
 
     public Queue(String providerId, String serviceName, String placeId, String serviceId) {
         this.providerId = providerId;

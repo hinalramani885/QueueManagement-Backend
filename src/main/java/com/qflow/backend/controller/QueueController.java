@@ -317,7 +317,7 @@ public class QueueController {
         }
 
         boolean isTokenOwner = queue.getTokens().stream()
-                .anyMatch(t -> t.getTokenId().equals(tokenId) && t.getUserId().equals(userId));
+                .anyMatch(t -> t.getTokenId().equals(tokenId) && userId.equals(t.getUserId()));
 
         boolean isProviderOrAdmin = queue.getProviderId().equals(userId) ||
                 authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
@@ -511,6 +511,35 @@ public class QueueController {
         }
     }
 
+    @PostMapping("/{queueId}/manual-token")
+    @AdminOrProviderOnly
+    @Operation(summary = "Manually generate a walk-in token",
+            description = "Allows a provider or admin to manually issue a queue token for a walk-in customer (e.g., someone without a phone).")
+    @ApiResponse(responseCode = "201", description = "Walk-in token created",
+            content = @Content(schema = @Schema(implementation = QueueToken.class)))
+    @ApiResponse(responseCode = "400", description = "Validation error or queue full")
+    @ApiResponse(responseCode = "403", description = "Forbidden")
+    @ApiResponse(responseCode = "404", description = "Queue not found")
+    public ResponseEntity<?> addManualToken(
+            @PathVariable String queueId,
+            @Valid @RequestBody ManualTokenRequest request) {
+        ResponseEntity<?> denied = checkQueueOwnership(queueId);
+        if (denied != null) {
+            return denied;
+        }
+        try {
+            String requesterId = SecurityContextHolder.getContext().getAuthentication().getName();
+            QueueToken token = queueService.addManualToken(queueId, request, requesterId);
+            return ResponseEntity.status(HttpStatus.CREATED).body(token);
+        } catch (com.qflow.backend.exception.QueueFullException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error creating manual token: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Failed to generate manual token"));
+        }
+    }
+
     @PostMapping("/{queueId}/add-token-with-details")
     @UserOnly
     @Operation(summary = "Add token with details", description = "Adds a token with additional user details (purpose, condition, etc.)")
@@ -603,37 +632,134 @@ public class QueueController {
 
     @GetMapping("/{queueId}/qr")
     @AdminOrProviderOnly
-    @Operation(summary = "Generate queue QR code", description = "Generates a QR code that users can scan to join the queue.")
+    @Operation(summary = "Get queue QR code image (PNG)", description = "Returns the auto-generated ZXing QR code PNG for this queue.")
     @ApiResponse(responseCode = "200", description = "QR code image (PNG)",
             content = @Content(mediaType = "image/png"))
     @ApiResponse(responseCode = "403", description = "Forbidden")
     @ApiResponse(responseCode = "404", description = "Queue not found")
     public ResponseEntity<byte[]> generateQueueQR(@PathVariable String queueId) {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        String providerId = authentication.getName();
-
+        ResponseEntity<byte[]> denied = checkQueueOwnership(queueId);
+        if (denied != null) {
+            return denied;
+        }
         Queue queue = queueService.getQueueById(queueId);
-        if (queue == null) {
-            return ResponseEntity.notFound().build();
-        }
-
-        // Check if the requester is the provider of this queue
-        boolean isProvider = queue.getProviderId().equals(providerId);
-        boolean isAdmin = authentication.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
-
-        if (!isProvider && !isAdmin) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
-        }
-
-        // Generate QR code containing a JSON object with queueId and default token type
-        String qrContent = String.format("{\"queueId\":\"%s\",\"tokenType\":\"REGULAR\"}", queueId);
-        byte[] qrImage = qrCodeService.generateQRCode(qrContent, 300, 300);
-
+        byte[] qrImage = queueService.getQueueQrPng(queue);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=queue-qr.png")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + safeFilename(queue.getServiceName()) + "-queue-qr.png\"")
                 .contentType(MediaType.IMAGE_PNG)
                 .body(qrImage);
+    }
+
+    @GetMapping("/{queueId}/qr/download")
+    @AdminOrProviderOnly
+    @Operation(summary = "Download queue QR code poster (PNG)",
+            description = "Downloads a print-ready PNG poster containing the Queue Name, Place Name, Provider Name, and QR code.")
+    public ResponseEntity<byte[]> downloadQueueQRPoster(@PathVariable String queueId) {
+        ResponseEntity<byte[]> denied = checkQueueOwnership(queueId);
+        if (denied != null) {
+            return denied;
+        }
+        Queue queue = queueService.getQueueById(queueId);
+        byte[] poster = queueService.getQueueQrPoster(queue);
+        String providerName = queueService.resolveQueueProviderName(queue);
+        String filename = safeFilename(queue.getServiceName()) + "-" + safeFilename(providerName) + "-qr.png";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(MediaType.IMAGE_PNG)
+                .body(poster);
+    }
+
+    @PostMapping("/{queueId}/qr/regenerate")
+    @AdminOrProviderOnly
+    @Operation(summary = "Regenerate queue QR code",
+            description = "Issues a new unique QR token and regenerates the QR code image for this queue.")
+    public ResponseEntity<Queue> regenerateQueueQR(@PathVariable String queueId) {
+        ResponseEntity<Queue> denied = checkQueueOwnership(queueId);
+        if (denied != null) {
+            return denied;
+        }
+        Queue updated = queueService.regenerateQueueQrCode(queueId);
+        return ResponseEntity.ok(updated);
+    }
+
+    // ==================== PUBLIC QUEUE QR SCAN & GUEST JOIN ====================
+
+    @GetMapping("/qr/{qrToken}/info")
+    @Operation(summary = "Get queue and place info by queue QR token (public)")
+    public ResponseEntity<?> getQueueQrInfo(@PathVariable String qrToken) {
+        try {
+            return ResponseEntity.ok(queueService.getQueueQrInfo(qrToken));
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error fetching queue info for QR token: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not load queue information"));
+        }
+    }
+
+    @PostMapping("/qr/{qrToken}/join")
+    @Operation(summary = "Join a specific queue as a guest via queue QR code (public)")
+    public ResponseEntity<?> joinQueueByQueueQr(
+            @PathVariable String qrToken,
+            @Valid @RequestBody GuestJoinQrRequest request) {
+        try {
+            GuestTokenResponse ticket = queueService.addGuestTokenByQueueQr(qrToken, request);
+            return ResponseEntity.status(HttpStatus.CREATED).body(ticket);
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (UserAlreadyInQueueException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", e.getMessage()));
+        } catch (com.qflow.backend.exception.QueueFullException | QueueInactiveException | IllegalArgumentException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error joining queue via QR: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Failed to generate token. Please try again."));
+        }
+    }
+
+    @GetMapping("/qr/{qrToken}/ticket/{tokenId}")
+    @Operation(summary = "Get live status of a guest token by queue QR token (public)")
+    public ResponseEntity<?> getGuestTicketByQueueQr(
+            @PathVariable String qrToken,
+            @PathVariable String tokenId) {
+        try {
+            return ResponseEntity.ok(queueService.getGuestTicketStatusByQueueQr(qrToken, tokenId));
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error fetching guest ticket status for queue QR: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not load ticket status"));
+        }
+    }
+
+    @DeleteMapping("/qr/{qrToken}/ticket/{tokenId}")
+    @Operation(summary = "Cancel a guest token by queue QR token (public)")
+    public ResponseEntity<?> cancelGuestTicketByQueueQr(
+            @PathVariable String qrToken,
+            @PathVariable String tokenId,
+            @RequestParam String ticketCode) {
+        try {
+            return ResponseEntity.ok(queueService.cancelGuestTokenByQueueQr(qrToken, tokenId, ticketCode));
+        } catch (ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (AccessDeniedException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error cancelling guest ticket for queue QR: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not cancel token"));
+        }
+    }
+
+    private String safeFilename(String value) {
+        if (value == null || value.isBlank()) return "qflow";
+        String cleaned = value.trim().replaceAll("[^a-zA-Z0-9_-]+", "-").replaceAll("^-+|-+$", "");
+        return cleaned.isBlank() ? "qflow" : cleaned.toLowerCase();
     }
 
     @PostMapping("/join-by-qr")

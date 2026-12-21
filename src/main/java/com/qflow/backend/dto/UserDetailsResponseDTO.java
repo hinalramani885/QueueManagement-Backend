@@ -27,4 +27,22 @@ public class UserDetailsResponseDTO {
 
     @Schema(description = "Whether details are visible to the current requester", example = "true")
     private Boolean detailsVisible;
+
+    @Schema(description = "Customer mobile number (for QR guest / walk-in tokens or registered users)")
+    private String phone;
+
+    @Schema(description = "Customer email address (for QR guest / walk-in tokens or registered users)")
+    private String email;
+
+    @Schema(description = "Whether this token belongs to a guest/walk-in customer")
+    private Boolean isGuest;
+
+    @Schema(description = "How this token was created: APP, QR_GUEST, or MANUAL")
+    private String entrySource;
+
+    @Schema(description = "When the token was issued")
+    private java.time.LocalDateTime issuedAt;
+
+    @Schema(description = "Current token status")
+    private String status;
 }

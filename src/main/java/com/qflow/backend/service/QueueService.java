@@ -10,6 +10,7 @@ import com.qflow.backend.repository.*;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -36,6 +37,570 @@ public class QueueService {
     private final QueueHourlyStatsRepository statsRepository;
     private final AuditLogService auditLogService;
     private final NotificationPreferenceRepository notificationPreferenceRepository;
+    private final QRCodeService qrCodeService;
+
+    @Value("${app.frontend-url:https://localhost:5173}")
+    private String frontendUrl = "https://localhost:5173";
+
+    private static final String GUEST_ID_PREFIX = "GUEST-";
+
+    private boolean isGuestUserId(String userId) {
+        return userId == null || userId.startsWith(GUEST_ID_PREFIX);
+    }
+
+    private void clearUserActiveTokenIfRegistered(String userId) {
+        if (isGuestUserId(userId)) {
+            return;
+        }
+        userRepository.findById(userId).ifPresent(user -> {
+            user.setActiveTokenId(null);
+            user.setLastQueueJoinTime(null);
+            userRepository.save(user);
+        });
+    }
+
+    private void notifyUserIfRegistered(String userId, String destination, Object payload) {
+        if (isGuestUserId(userId)) {
+            return;
+        }
+        messagingTemplate.convertAndSendToUser(userId, destination, payload);
+    }
+
+    private String generateTicketCode() {
+        return UUID.randomUUID().toString().replace("-", "").substring(0, 10).toUpperCase();
+    }
+
+    private String shortTokenId(String fullTokenId) {
+        if (fullTokenId == null) return "";
+        int idx = fullTokenId.indexOf('-');
+        return idx == -1 ? fullTokenId : fullTokenId.substring(idx + 1);
+    }
+
+    private String resolveProviderName(Place place) {
+        if (place == null) return "QFlow Provider";
+        String creatorId = place.getCreatedBy() != null ? place.getCreatedBy() : place.getAdminId();
+        if (creatorId == null) return "QFlow Provider";
+        return userRepository.findById(creatorId)
+                .map(User::getName)
+                .filter(n -> n != null && !n.isBlank())
+                .orElse("QFlow Provider");
+    }
+
+    private String findNowServingToken(Queue queue) {
+        if (queue == null || queue.getTokens() == null) return null;
+        return queue.getTokens().stream()
+                .filter(t -> TokenStatus.IN_SERVICE.toString().equals(t.getStatus()))
+                .map(t -> shortTokenId(t.getTokenId()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private int computeEstimatedWaitMinutes(Queue queue) {
+        if (queue == null || queue.getTokens() == null) return 0;
+        long waitingCount = queue.getTokens().stream()
+                .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus()))
+                .count();
+        int avgServiceTime = 5;
+        if (queue.getServiceId() != null) {
+            try {
+                Service svc = serviceService.getServiceById(queue.getServiceId());
+                if (svc != null && svc.getAverageServiceTime() != null && svc.getAverageServiceTime() > 0) {
+                    avgServiceTime = svc.getAverageServiceTime();
+                }
+            } catch (Exception ignored) {
+                // fallback to 5 min
+            }
+        }
+        return (int) (waitingCount * avgServiceTime);
+    }
+
+    private List<QueueToken> sortedWaitingTokens(Queue queue) {
+        return queue.getTokens().stream()
+                .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus()))
+                .sorted((t1, t2) -> {
+                    int p1 = t1.getPriority() != null ? t1.getPriority() : 0;
+                    int p2 = t2.getPriority() != null ? t2.getPriority() : 0;
+                    if (p1 != p2) {
+                        return Integer.compare(p2, p1);
+                    }
+                    if (t1.getIssuedAt() == null && t2.getIssuedAt() == null) return 0;
+                    if (t1.getIssuedAt() == null) return 1;
+                    if (t2.getIssuedAt() == null) return -1;
+                    return t1.getIssuedAt().compareTo(t2.getIssuedAt());
+                })
+                .collect(Collectors.toList());
+    }
+
+    private GuestTokenResponse buildGuestTokenResponse(Queue queue, Place place, QueueToken token, boolean includeCode) {
+        List<QueueToken> waiting = sortedWaitingTokens(queue);
+        Integer position = null;
+        if (TokenStatus.WAITING.toString().equals(token.getStatus())) {
+            for (int i = 0; i < waiting.size(); i++) {
+                if (Objects.equals(waiting.get(i).getTokenId(), token.getTokenId())) {
+                    position = i + 1;
+                    break;
+                }
+            }
+        }
+        int peopleAhead = position != null ? Math.max(position - 1, 0) : 0;
+        int waitTime = computeEstimatedWaitMinutes(queue);
+        return GuestTokenResponse.builder()
+                .tokenId(token.getTokenId())
+                .shortTokenId(shortTokenId(token.getTokenId()))
+                .queueId(queue.getId())
+                .queueName(queue.getServiceName())
+                .placeId(place != null ? place.getId() : queue.getPlaceId())
+                .placeName(place != null ? place.getName() : null)
+                .providerName(resolveQueueProviderName(queue))
+                .customerName(token.getUserName())
+                .status(token.getStatus())
+                .position(position)
+                .peopleAhead(peopleAhead)
+                .waitingCount(waiting.size())
+                .estimatedWaitTime(position != null && waiting.size() > 0
+                        ? Math.max(peopleAhead * Math.max(waitTime / waiting.size(), 1), 0)
+                        : waitTime)
+                .nowServingToken(findNowServingToken(queue))
+                .entrySource(token.getEntrySource())
+                .issuedAt(token.getIssuedAt())
+                .servedAt(token.getServedAt())
+                .completedAt(token.getCompletedAt())
+                .cancellationReason(token.getCancellationReason())
+                .ticketCode(includeCode ? token.getGuestCancelCode() : null)
+                .build();
+    }
+
+    /** Public place + queue summary returned when a customer scans a place QR code. */
+    public PlaceQrInfoDTO getPlaceQrInfo(String qrToken) {
+        Place place = placeService.getPlaceByQrToken(qrToken);
+        List<Queue> queues = queueRepository.findByPlaceId(place.getId());
+        List<PlaceQrInfoDTO.QueueSummary> summaries = queues.stream()
+                .map(q -> {
+                    long waiting = q.getTokens().stream()
+                            .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus())).count();
+                    long inService = q.getTokens().stream()
+                            .filter(t -> TokenStatus.IN_SERVICE.toString().equals(t.getStatus())).count();
+                    return PlaceQrInfoDTO.QueueSummary.builder()
+                            .id(q.getId())
+                            .serviceId(q.getServiceId())
+                            .serviceName(q.getServiceName())
+                            .isActive(Boolean.TRUE.equals(q.getIsActive()))
+                            .waitingCount((int) waiting)
+                            .inServiceCount((int) inService)
+                            .estimatedWaitTime(computeEstimatedWaitMinutes(q))
+                            .nowServingToken(findNowServingToken(q))
+                            .maxCapacity(q.getMaxCapacity())
+                            .emergencySupport(Boolean.TRUE.equals(q.getEmergencySupport()))
+                            .build();
+                })
+                .collect(Collectors.toList());
+
+        String contactPhone = place.getContactInfo() != null ? place.getContactInfo().get("phone") : null;
+        return PlaceQrInfoDTO.builder()
+                .placeId(place.getId())
+                .qrToken(place.getQrToken())
+                .placeName(place.getName())
+                .placeType(place.getType())
+                .address(place.getAddress())
+                .description(place.getDescription())
+                .providerName(resolveProviderName(place))
+                .isActive(Boolean.TRUE.equals(place.getIsActive()))
+                .contactPhone(contactPhone)
+                .queues(summaries)
+                .build();
+    }
+
+    private String generateUniqueQueueQrToken() {
+        if (qrCodeService == null) {
+            return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        }
+        for (int i = 0; i < 5; i++) {
+            String candidate = qrCodeService.generateUniqueQrToken();
+            if (queueRepository.findByQrToken(candidate).isEmpty()) {
+                return candidate;
+            }
+        }
+        return UUID.randomUUID().toString().replace("-", "");
+    }
+
+    public String buildQueueJoinUrl(String qrToken) {
+        String base = (frontendUrl == null || frontendUrl.isBlank()) ? "https://localhost:5173" : frontendUrl.trim();
+        if (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base + "/join/queue/" + qrToken;
+    }
+
+    private void assignNewQueueQrCode(Queue queue) {
+        String token = generateUniqueQueueQrToken();
+        queue.setQrToken(token);
+        queue.setQrGeneratedAt(LocalDateTime.now());
+        if (qrCodeService != null) {
+            queue.setQrCodeBase64(qrCodeService.generateQRCodeBase64(buildQueueJoinUrl(token), 400, 400));
+        }
+    }
+
+    /** Ensures queues created before automatic queue QR generation receive a unique QR code. */
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public Queue ensureQueueQrCode(Queue queue) {
+        if (queue.getQrToken() != null && !queue.getQrToken().isBlank()
+                && queue.getQrCodeBase64() != null && !queue.getQrCodeBase64().isBlank()) {
+            return queue;
+        }
+        if (queue.getQrToken() == null || queue.getQrToken().isBlank()) {
+            queue.setQrToken(generateUniqueQueueQrToken());
+        }
+        if (qrCodeService != null) {
+            queue.setQrCodeBase64(qrCodeService.generateQRCodeBase64(buildQueueJoinUrl(queue.getQrToken()), 400, 400));
+        }
+        queue.setQrGeneratedAt(LocalDateTime.now());
+        return queueRepository.save(queue);
+    }
+
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public Queue regenerateQueueQrCode(String queueId) {
+        Queue queue = getQueueOrThrow(queueId);
+        assignNewQueueQrCode(queue);
+        Queue saved = queueRepository.save(queue);
+        broadcastQueueUpdate(queueId, saved);
+        Map<String, Object> details = new HashMap<>();
+        details.put("queueId", saved.getId());
+        details.put("placeId", saved.getPlaceId());
+        auditLogService.logEvent("QUEUE_QR_REGENERATED", "QR code regenerated for queue: " + saved.getServiceName(), details);
+        return saved;
+    }
+
+    public Queue getQueueByQrToken(String qrToken) {
+        return queueRepository.findByQrToken(qrToken)
+                .orElseThrow(() -> new ResourceNotFoundException("Queue not found for this QR code"));
+    }
+
+    public String resolveQueueProviderName(Queue queue) {
+        if (queue == null) return "QFlow Provider";
+        if (queue.getProviderId() != null) {
+            Optional<User> provider = userRepository.findById(queue.getProviderId());
+            if (provider.isPresent() && provider.get().getName() != null && !provider.get().getName().isBlank()) {
+                return provider.get().getName();
+            }
+        }
+        Place place = safeGetPlace(queue.getPlaceId());
+        return resolveProviderName(place);
+    }
+
+    public Place safeGetPlace(String placeId) {
+        if (placeId == null || placeService == null) return null;
+        try {
+            return placeService.getPlaceById(placeId);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public byte[] getQueueQrPng(Queue queue) {
+        Queue ensured = ensureQueueQrCode(queue);
+        if (ensured.getQrCodeBase64() != null && !ensured.getQrCodeBase64().isBlank()) {
+            return Base64.getDecoder().decode(ensured.getQrCodeBase64());
+        }
+        return qrCodeService.generateQRCode(buildQueueJoinUrl(ensured.getQrToken()), 400, 400);
+    }
+
+    public byte[] getQueueQrPoster(Queue queue) {
+        Queue ensured = ensureQueueQrCode(queue);
+        Place place = safeGetPlace(ensured.getPlaceId());
+        String placeName = place != null && place.getName() != null ? place.getName() : ensured.getServiceName();
+        String providerName = resolveQueueProviderName(ensured);
+        String address = place != null ? place.getAddress() : null;
+        String title = ensured.getServiceName() != null && !ensured.getServiceName().isBlank()
+                ? ensured.getServiceName() + " — " + placeName
+                : placeName;
+        return qrCodeService.generatePlaceQRPoster(
+                buildQueueJoinUrl(ensured.getQrToken()),
+                title,
+                providerName,
+                address,
+                ensured.getQrToken()
+        );
+    }
+
+    /** Public info loaded when a customer scans a specific queue's QR code. */
+    public PlaceQrInfoDTO getQueueQrInfo(String qrToken) {
+        Queue queue = getQueueByQrToken(qrToken);
+        Place place = safeGetPlace(queue.getPlaceId());
+        long waiting = queue.getTokens().stream()
+                .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus())).count();
+        long inService = queue.getTokens().stream()
+                .filter(t -> TokenStatus.IN_SERVICE.toString().equals(t.getStatus())).count();
+
+        PlaceQrInfoDTO.QueueSummary summary = PlaceQrInfoDTO.QueueSummary.builder()
+                .id(queue.getId())
+                .serviceId(queue.getServiceId())
+                .serviceName(queue.getServiceName())
+                .isActive(Boolean.TRUE.equals(queue.getIsActive()))
+                .waitingCount((int) waiting)
+                .inServiceCount((int) inService)
+                .estimatedWaitTime(computeEstimatedWaitMinutes(queue))
+                .nowServingToken(findNowServingToken(queue))
+                .maxCapacity(queue.getMaxCapacity())
+                .emergencySupport(Boolean.TRUE.equals(queue.getEmergencySupport()))
+                .build();
+
+        String contactPhone = place != null && place.getContactInfo() != null ? place.getContactInfo().get("phone") : null;
+        return PlaceQrInfoDTO.builder()
+                .placeId(place != null ? place.getId() : queue.getPlaceId())
+                .qrToken(queue.getQrToken())
+                .placeName(place != null ? place.getName() : queue.getServiceName())
+                .placeType(place != null ? place.getType() : "QUEUE")
+                .address(place != null ? place.getAddress() : null)
+                .description(place != null ? place.getDescription() : null)
+                .providerName(resolveQueueProviderName(queue))
+                .isActive(place == null || Boolean.TRUE.equals(place.getIsActive()))
+                .contactPhone(contactPhone)
+                .queues(List.of(summary))
+                .build();
+    }
+
+    /** Generates a guest token directly in the queue matching the scanned queue QR token. */
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public GuestTokenResponse addGuestTokenByQueueQr(String qrToken, GuestJoinQrRequest request) {
+        Queue queue = getQueueByQrToken(qrToken);
+        Place place = safeGetPlace(queue.getPlaceId());
+        if (place != null && Boolean.FALSE.equals(place.getIsActive())) {
+            throw new QueueInactiveException("This place is currently closed.");
+        }
+        return addGuestTokenToQueue(place, queue, request, "QR_GUEST");
+    }
+
+    public GuestTokenResponse getGuestTicketStatusByQueueQr(String qrToken, String tokenId) {
+        Queue queue = getQueueByQrToken(qrToken);
+        Place place = safeGetPlace(queue.getPlaceId());
+        QueueToken token = queue.getTokens().stream()
+                .filter(t -> Objects.equals(t.getTokenId(), tokenId))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Token not found for this queue"));
+        return buildGuestTokenResponse(queue, place, token, false);
+    }
+
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public GuestTokenResponse cancelGuestTokenByQueueQr(String qrToken, String tokenId, String ticketCode) {
+        Queue queue = getQueueByQrToken(qrToken);
+        Place place = safeGetPlace(queue.getPlaceId());
+        QueueToken token = queue.getTokens().stream()
+                .filter(t -> Objects.equals(t.getTokenId(), tokenId))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Token not found for this queue"));
+        if (!Boolean.TRUE.equals(token.getIsGuest())
+                || ticketCode == null
+                || token.getGuestCancelCode() == null
+                || !token.getGuestCancelCode().equalsIgnoreCase(ticketCode.trim())) {
+            throw new AccessDeniedException("Invalid ticket verification code");
+        }
+        if (!TokenStatus.WAITING.toString().equals(token.getStatus())) {
+            throw new IllegalStateException("Only waiting tokens can be cancelled");
+        }
+        token.setStatus(TokenStatus.CANCELLED.toString());
+        token.setCancellationReason("Cancelled by customer");
+        token.setCompletedAt(LocalDateTime.now());
+        queue.setEstimatedWaitTime(computeEstimatedWaitMinutes(queue));
+        Queue updated = queueRepository.save(queue);
+        broadcastQueueUpdate(queue.getId(), updated);
+        return buildGuestTokenResponse(updated, place, token, false);
+    }
+
+    /** Generates a queue token for a guest who scanned a place QR code and submitted name, phone, and email. */
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public GuestTokenResponse addGuestTokenByPlaceQr(String qrToken, GuestJoinQrRequest request) {
+        Place place = placeService.getPlaceByQrToken(qrToken);
+        if (Boolean.FALSE.equals(place.getIsActive())) {
+            throw new QueueInactiveException("This place is currently closed.");
+        }
+        if (request.getQueueId() == null || request.getQueueId().isBlank()) {
+            throw new IllegalArgumentException("Queue ID is required");
+        }
+
+        Queue queue = getQueueOrThrow(request.getQueueId());
+        if (!Objects.equals(queue.getPlaceId(), place.getId())) {
+            throw new IllegalArgumentException("Selected queue does not belong to this place.");
+        }
+        return addGuestTokenToQueue(place, queue, request, "QR_GUEST");
+    }
+
+    private GuestTokenResponse addGuestTokenToQueue(Place place, Queue queue, GuestJoinQrRequest request, String entrySource) {
+        if (!Boolean.TRUE.equals(queue.getIsActive())) {
+            throw new QueueInactiveException("This queue is currently paused by the provider.");
+        }
+
+        String normalizedPhone = request.getPhone().trim().replaceAll("\\s+", "");
+        String normalizedEmail = request.getEmail().trim().toLowerCase();
+
+        // Prevent duplicate active tokens for the same phone or email in this queue
+        Optional<QueueToken> existingActive = queue.getTokens().stream()
+                .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus())
+                        || TokenStatus.IN_SERVICE.toString().equals(t.getStatus()))
+                .filter(t -> (t.getGuestPhone() != null && normalizedPhone.equalsIgnoreCase(t.getGuestPhone().replaceAll("\\s+", "")))
+                        || (t.getGuestEmail() != null && normalizedEmail.equalsIgnoreCase(t.getGuestEmail())))
+                .findFirst();
+
+        if (existingActive.isPresent()) {
+            throw new UserAlreadyInQueueException(
+                    "You already have an active token (" + shortTokenId(existingActive.get().getTokenId())
+                            + ") in this queue."
+            );
+        }
+
+        long activeCount = queue.getTokens().stream()
+                .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus())
+                        || TokenStatus.IN_SERVICE.toString().equals(t.getStatus()))
+                .count();
+        if (queue.getMaxCapacity() != null && activeCount >= queue.getMaxCapacity()) {
+            throw new QueueFullException("Queue has reached its maximum capacity. Please try again later.");
+        }
+
+        int nextToken = (queue.getTokenCounter() != null ? queue.getTokenCounter() : 0) + 1;
+        queue.setTokenCounter(nextToken);
+        String tokenId = queue.getId() + "-T-" + String.format("%03d", nextToken);
+
+        QueueToken token = new QueueToken(tokenId, GUEST_ID_PREFIX + UUID.randomUUID(), request.getName().trim(),
+                TokenStatus.WAITING.toString(), LocalDateTime.now());
+        token.setIsGuest(true);
+        token.setGuestPhone(request.getPhone().trim());
+        token.setGuestEmail(normalizedEmail);
+        token.setEntrySource(entrySource);
+        token.setGuestCancelCode(generateTicketCode());
+
+        if ((request.getPurpose() != null && !request.getPurpose().isBlank())
+                || (request.getNotes() != null && !request.getNotes().isBlank())) {
+            UserQueueDetails details = new UserQueueDetails();
+            details.setPurpose(request.getPurpose() != null ? request.getPurpose().trim() : null);
+            details.setNotes(request.getNotes() != null ? request.getNotes().trim() : null);
+            details.setIsPrivate(false);
+            details.setVisibleToProvider(true);
+            details.setVisibleToAdmin(true);
+            token.setUserDetails(details);
+        }
+
+        queue.getTokens().add(token);
+        queue.setEstimatedWaitTime(computeEstimatedWaitMinutes(queue));
+        Queue updatedQueue = queueRepository.save(queue);
+        broadcastQueueUpdate(queue.getId(), updatedQueue);
+
+        Map<String, Object> auditDetails = new HashMap<>();
+        auditDetails.put("queueId", queue.getId());
+        auditDetails.put("placeId", place != null ? place.getId() : queue.getPlaceId());
+        auditDetails.put("tokenId", tokenId);
+        auditDetails.put("entrySource", entrySource);
+        auditLogService.logEvent("GUEST_QUEUE_JOIN", "Guest joined queue via QR code", auditDetails);
+
+        return buildGuestTokenResponse(updatedQueue, place, token, true);
+    }
+
+    /** Public live ticket status lookup for a guest token at the scanned place. */
+    public GuestTokenResponse getGuestTicketStatus(String qrToken, String tokenId) {
+        Place place = placeService.getPlaceByQrToken(qrToken);
+        List<Queue> queues = queueRepository.findByPlaceId(place.getId());
+        for (Queue queue : queues) {
+            Optional<QueueToken> match = queue.getTokens().stream()
+                    .filter(t -> Objects.equals(t.getTokenId(), tokenId))
+                    .findFirst();
+            if (match.isPresent()) {
+                return buildGuestTokenResponse(queue, place, match.get(), false);
+            }
+        }
+        throw new ResourceNotFoundException("Token not found for this place");
+    }
+
+    /** Allows a guest to cancel their own waiting token using the secret ticketCode issued on join. */
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public GuestTokenResponse cancelGuestToken(String qrToken, String tokenId, String ticketCode) {
+        Place place = placeService.getPlaceByQrToken(qrToken);
+        List<Queue> queues = queueRepository.findByPlaceId(place.getId());
+        for (Queue queue : queues) {
+            Optional<QueueToken> match = queue.getTokens().stream()
+                    .filter(t -> Objects.equals(t.getTokenId(), tokenId))
+                    .findFirst();
+            if (match.isPresent()) {
+                QueueToken token = match.get();
+                if (!Boolean.TRUE.equals(token.getIsGuest())
+                        || ticketCode == null
+                        || token.getGuestCancelCode() == null
+                        || !token.getGuestCancelCode().equalsIgnoreCase(ticketCode.trim())) {
+                    throw new AccessDeniedException("Invalid ticket verification code");
+                }
+                if (!TokenStatus.WAITING.toString().equals(token.getStatus())) {
+                    throw new IllegalStateException("Only waiting tokens can be cancelled");
+                }
+                token.setStatus(TokenStatus.CANCELLED.toString());
+                token.setCancellationReason("Cancelled by customer");
+                token.setCompletedAt(LocalDateTime.now());
+                queue.setEstimatedWaitTime(computeEstimatedWaitMinutes(queue));
+                Queue updated = queueRepository.save(queue);
+                broadcastQueueUpdate(queue.getId(), updated);
+                return buildGuestTokenResponse(updated, place, token, false);
+            }
+        }
+        throw new ResourceNotFoundException("Token not found for this place");
+    }
+
+    /** Manually creates a walk-in token for a customer who has no phone or prefers desk check-in. */
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public QueueToken addManualToken(String queueId, ManualTokenRequest request, String requesterId) {
+        Queue queue = getQueueOrThrow(queueId);
+
+        long activeCount = queue.getTokens().stream()
+                .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus())
+                        || TokenStatus.IN_SERVICE.toString().equals(t.getStatus()))
+                .count();
+        if (queue.getMaxCapacity() != null && activeCount >= queue.getMaxCapacity()) {
+            throw new QueueFullException("Queue has reached its maximum capacity. Please try again later.");
+        }
+
+        boolean emergency = Boolean.TRUE.equals(request.getIsEmergency())
+                && Boolean.TRUE.equals(queue.getEmergencySupport());
+
+        int nextToken = (queue.getTokenCounter() != null ? queue.getTokenCounter() : 0) + 1;
+        queue.setTokenCounter(nextToken);
+        String prefix = emergency ? "-E-" : "-T-";
+        String tokenId = queue.getId() + prefix + String.format("%03d", nextToken);
+
+        QueueToken token = new QueueToken(tokenId, GUEST_ID_PREFIX + UUID.randomUUID(), request.getName().trim(),
+                TokenStatus.WAITING.toString(), LocalDateTime.now());
+        token.setIsGuest(true);
+        token.setEntrySource("MANUAL");
+        if (request.getPhone() != null && !request.getPhone().isBlank()) {
+            token.setGuestPhone(request.getPhone().trim());
+        }
+        if (request.getEmail() != null && !request.getEmail().isBlank()) {
+            token.setGuestEmail(request.getEmail().trim().toLowerCase());
+        }
+        if (emergency) {
+            token.setIsEmergency(true);
+            token.setPriority(queue.getEmergencyPriorityWeight() != null ? queue.getEmergencyPriorityWeight() : 10);
+            token.setEmergencyDetails(request.getPurpose() != null ? request.getPurpose().trim() : "Walk-in emergency");
+        }
+        if ((request.getPurpose() != null && !request.getPurpose().isBlank())
+                || (request.getNotes() != null && !request.getNotes().isBlank())) {
+            UserQueueDetails details = new UserQueueDetails();
+            details.setPurpose(request.getPurpose() != null ? request.getPurpose().trim() : null);
+            details.setNotes(request.getNotes() != null ? request.getNotes().trim() : null);
+            details.setIsPrivate(false);
+            details.setVisibleToProvider(true);
+            details.setVisibleToAdmin(true);
+            token.setUserDetails(details);
+        }
+
+        queue.getTokens().add(token);
+        queue.setEstimatedWaitTime(computeEstimatedWaitMinutes(queue));
+        Queue updatedQueue = queueRepository.save(queue);
+        broadcastQueueUpdate(queue.getId(), updatedQueue);
+
+        Map<String, Object> auditDetails = new HashMap<>();
+        auditDetails.put("queueId", queueId);
+        auditDetails.put("tokenId", tokenId);
+        auditDetails.put("issuedBy", requesterId);
+        auditDetails.put("entrySource", "MANUAL");
+        auditLogService.logEvent("MANUAL_TOKEN_CREATED", "Provider manually generated walk-in token", auditDetails);
+
+        return token;
+    }
 
     private User getUserOrThrow(String userId) {
         return userRepository.findById(userId)
@@ -78,7 +643,7 @@ public class QueueService {
         }
 
         boolean hasActiveToken = queue.getTokens().stream()
-                .anyMatch(token -> token.getUserId().equals(userId) &&
+                .anyMatch(token -> Objects.equals(token.getUserId(), userId) &&
                         (TokenStatus.WAITING.toString().equals(token.getStatus()) ||
                                 TokenStatus.IN_SERVICE.toString().equals(token.getStatus())));
 
@@ -160,6 +725,25 @@ public class QueueService {
         response.setUserId(token.getUserId());
         response.setUserName(token.getUserName());
         response.setDetailsVisible(canViewDetails);
+        response.setIsGuest(Boolean.TRUE.equals(token.getIsGuest()));
+        response.setEntrySource(token.getEntrySource() != null ? token.getEntrySource() : "APP");
+        response.setIssuedAt(token.getIssuedAt());
+        response.setStatus(token.getStatus());
+
+        if (canViewDetails) {
+            if (Boolean.TRUE.equals(token.getIsGuest())) {
+                response.setPhone(token.getGuestPhone());
+                response.setEmail(token.getGuestEmail());
+            } else if (token.getUserId() != null) {
+                userRepository.findById(token.getUserId()).ifPresent(u -> {
+                    response.setPhone(u.getPhoneNumber());
+                    response.setEmail(u.getEmail());
+                    if (response.getUserName() == null || response.getUserName().isBlank()) {
+                        response.setUserName(u.getName());
+                    }
+                });
+            }
+        }
 
         if (token.getUserDetails() != null && canViewDetails) {
             boolean isPrivate = token.getUserDetails().getIsPrivate() != null &&
@@ -232,13 +816,7 @@ public class QueueService {
         queueRepository.save(queue);
         broadcastQueueUpdate(queueId, queue);
 
-        affectedUserIds.forEach(userId -> {
-            userRepository.findById(userId).ifPresent(user -> {
-                user.setActiveTokenId(null);
-                user.setLastQueueJoinTime(null);
-                userRepository.save(user);
-            });
-        });
+        affectedUserIds.forEach(this::clearUserActiveTokenIfRegistered);
 
         response.setSuccess(true);
         response.setMessage("Queue reset successfully");
@@ -264,7 +842,7 @@ public class QueueService {
         }
 
         boolean hasActiveToken = queue.getTokens().stream()
-                .anyMatch(token -> token.getUserId().equals(userId) &&
+                .anyMatch(token -> Objects.equals(token.getUserId(), userId) &&
                         (TokenStatus.WAITING.toString().equals(token.getStatus()) ||
                                 TokenStatus.IN_SERVICE.toString().equals(token.getStatus())));
 
@@ -285,10 +863,12 @@ public class QueueService {
         queue.setTokenCounter(nextToken);
         String tokenId = queueId + "-T-" + String.format("%03d", nextToken);
 
-        QueueToken token = new QueueToken(tokenId, userId, TokenStatus.WAITING.toString(), LocalDateTime.now());
+        User user = getUserOrThrow(userId);
+        QueueToken token = new QueueToken(tokenId, userId, user.getName(), TokenStatus.WAITING.toString(), LocalDateTime.now());
+        token.setIsGuest(false);
+        token.setEntrySource("APP");
         queue.getTokens().add(token);
 
-        User user = getUserOrThrow(userId);
         user.setActiveTokenId(tokenId);
         user.setLastQueueJoinTime(LocalDateTime.now());
         userRepository.save(user);
@@ -321,7 +901,7 @@ public class QueueService {
         }
 
         boolean hasActiveToken = queue.getTokens().stream()
-                .anyMatch(token -> token.getUserId().equals(userId) &&
+                .anyMatch(token -> Objects.equals(token.getUserId(), userId) &&
                         (TokenStatus.WAITING.toString().equals(token.getStatus()) ||
                                 TokenStatus.IN_SERVICE.toString().equals(token.getStatus())));
 
@@ -508,11 +1088,8 @@ public class QueueService {
             inServiceToken.setCompletedAt(LocalDateTime.now());
             log.info("Completed previous in-service token: {}", inServiceToken.getTokenId());
 
-            // ✅ Clear the user's active token
-            User user = getUserOrThrow(inServiceToken.getUserId());
-            user.setActiveTokenId(null);
-            user.setLastQueueJoinTime(null);
-            userRepository.save(user);
+            // Clear the user's active token if registered (skip guest/walk-in tokens)
+            clearUserActiveTokenIfRegistered(inServiceToken.getUserId());
         });
 
         // Find next waiting token (with highest priority)
@@ -607,6 +1184,7 @@ public class QueueService {
                 providerId, serviceName, placeId, serviceId);
 
         Queue newQueue = new Queue(providerId, serviceName, placeId, serviceId);
+        assignNewQueueQrCode(newQueue);
         return queueRepository.save(newQueue);
     }
 
@@ -645,6 +1223,7 @@ public class QueueService {
         newQueue.setEmergencyPriorityWeight(emergencyPriorityWeight != null ? emergencyPriorityWeight : 10);
         newQueue.setRequiresEmergencyApproval(requiresEmergencyApproval != null ? requiresEmergencyApproval : false);
         newQueue.setAutoApproveEmergency(autoApproveEmergency != null ? autoApproveEmergency : false);
+        assignNewQueueQrCode(newQueue);
 
         Queue savedQueue = queueRepository.save(newQueue); // save first
 
@@ -689,6 +1268,7 @@ public class QueueService {
         newQueue.setSupportsGroupToken(supportsGroupToken != null ? supportsGroupToken : false);
         newQueue.setEmergencySupport(emergencySupport != null ? emergencySupport : false);
         newQueue.setEmergencyPriorityWeight(emergencyPriorityWeight != null ? emergencyPriorityWeight : 10);
+        assignNewQueueQrCode(newQueue);
 
         return queueRepository.save(newQueue);
     }
@@ -744,10 +1324,7 @@ public class QueueService {
             token.setServiceDurationMinutes(durationInMinutes);
         }
 
-        User user = getUserOrThrow(token.getUserId());
-        user.setActiveTokenId(null);
-        user.setLastQueueJoinTime(null);
-        userRepository.save(user);
+        clearUserActiveTokenIfRegistered(token.getUserId());
 
         Queue updatedQueue = queueRepository.save(queue);
         broadcastQueueUpdate(queueId, updatedQueue);
@@ -809,14 +1386,11 @@ public class QueueService {
             token.setCancellationReason(reason);
             token.setCompletedAt(LocalDateTime.now());
 
-            // Clear user's active token
-            User user = getUserOrThrow(token.getUserId());
-            user.setActiveTokenId(null);
-            user.setLastQueueJoinTime(null);
-            userRepository.save(user);
+            // Clear user's active token if registered (skip guest/walk-in tokens)
+            clearUserActiveTokenIfRegistered(token.getUserId());
 
-            // Notify user
-            messagingTemplate.convertAndSendToUser(
+            // Notify user if registered
+            notifyUserIfRegistered(
                     token.getUserId(),
                     "/queue/token-cancelled",
                     Map.of(
@@ -926,7 +1500,7 @@ public class QueueService {
     public List<Queue> getQueuesByUserId(String userId) {
         return queueRepository.findAll().stream()
                 .filter(queue -> queue.getTokens().stream()
-                        .anyMatch(token -> token.getUserId().equals(userId)))
+                        .anyMatch(token -> Objects.equals(token.getUserId(), userId)))
                 .collect(Collectors.toList());
     }
 
@@ -993,7 +1567,7 @@ public class QueueService {
 
         // Find token belonging to user
         QueueToken userToken = queue.getTokens().stream()
-                .filter(t -> t.getUserId().equals(userId))
+                .filter(t -> Objects.equals(t.getUserId(), userId))
                 .findFirst()
                 .orElse(null);
 
