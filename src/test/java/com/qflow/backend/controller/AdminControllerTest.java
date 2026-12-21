@@ -441,7 +441,7 @@ class AdminControllerTest {
         ProviderUpdateRequest request = new ProviderUpdateRequest();
         request.setName("Updated Provider");
         request.setEmail("updated@test.com");
-        request.setPhoneNumber("1234567890");
+        request.setPhoneNumber("9876543210");
         request.setManagedPlaceIds(List.of("place1", "place2"));
         request.setIsActive(true);
 
@@ -449,7 +449,7 @@ class AdminControllerTest {
                 .id(providerId)
                 .name("Updated Provider")
                 .email("updated@test.com")
-                .phoneNumber("1234567890")
+                .phoneNumber("9876543210")
                 .managedPlaceIds(List.of("place1", "place2"))
                 .isActive(true)
                 .build();

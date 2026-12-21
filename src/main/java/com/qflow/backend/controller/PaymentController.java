@@ -50,11 +50,23 @@ public class PaymentController {
             @Parameter(description = "Payer's full name") @RequestParam(required = false) String payerName,
             @Parameter(description = "Payer's mobile number") @RequestParam(required = false) String payerPhone,
             @Parameter(description = "Payer's UPI ID, e.g. name@okaxis (required when preferredMethod=upi)") @RequestParam(required = false) String upiId,
-            @Parameter(description = "Preferred method: upi, card, netbanking or wallet") @RequestParam(required = false) String preferredMethod
+            @Parameter(description = "Preferred method: upi, card, netbanking or wallet") @RequestParam(required = false) String preferredMethod,
+            Authentication authentication
     ) throws Exception {
-        log.info("createOrder request: email={}, role={}, tokenType={}, adminId={}, method={}", email, role, tokenType, adminId, preferredMethod);
+        String cleanAdminId = adminId != null && !adminId.isBlank() ? adminId.trim() : null;
+        if (cleanAdminId != null) {
+            boolean isSameAdmin = authentication != null
+                    && authentication.isAuthenticated()
+                    && cleanAdminId.equals(authentication.getName())
+                    && authentication.getAuthorities().stream()
+                    .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+            if (!isSameAdmin) {
+                throw new AccessDeniedException("Only the signed-in admin can purchase a team provider token");
+            }
+        }
+        log.info("createOrder request: email={}, role={}, tokenType={}, adminId={}, method={}", email, role, tokenType, cleanAdminId, preferredMethod);
         PayerDetails payer = PayerDetails.of(payerName, payerPhone, upiId, preferredMethod);
-        Order order = paymentService.createOrder(email, role, tokenType, adminId, placeId, payer);
+        Order order = paymentService.createOrder(email, role, tokenType, cleanAdminId, placeId, payer);
         return new OrderResponse(order.get("id"), order.get("amount"), "INR");
     }
 

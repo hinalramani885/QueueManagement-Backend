@@ -27,8 +27,8 @@ public class RegisterRequest {
     private String password;
 
     @NotBlank(message = "Phone number is required")
-    @Pattern(regexp = "^\\+?[0-9\\s-]{10,15}$", message = "Phone number is not valid")
-    @Schema(description = "Phone number", example = "+1234567890", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Pattern(regexp = "^[6-9]\\d{9}$", message = "Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9")
+    @Schema(description = "10-digit mobile number starting with 6, 7, 8, or 9", example = "9876543210", requiredMode = Schema.RequiredMode.REQUIRED)
     private String phoneNumber;
 
     @NotNull(message = "Role is required")

@@ -17,12 +17,15 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class PlaceService {
+
+    private static final Pattern MOBILE_NUMBER = Pattern.compile("^[6-9]\\d{9}$");
 
     private final PlaceRepository placeRepository;
     private final AuditLogService auditLogService;
@@ -117,6 +120,7 @@ public class PlaceService {
     @CacheEvict(value = {"places", "placesByAdmin", "services", "servicesByPlace", "queues", "queuesByPlace"}, allEntries = true)
     public Place createPlace(PlaceDTO placeDTO, String creatorId, String creatorRole) {
         log.debug("Creating new place: {} by {} ({})", placeDTO, creatorId, creatorRole);
+        validateContactPhone(placeDTO.getContactInfo());
 
         Place place = new Place();
         place.setName(placeDTO.getName());
@@ -216,7 +220,10 @@ public class PlaceService {
         if (placeDTO.getDescription() != null) place.setDescription(placeDTO.getDescription());
         if (placeDTO.getRating() != null) place.setRating(placeDTO.getRating());
         if (placeDTO.getTotalRatings() != null) place.setTotalRatings(placeDTO.getTotalRatings());
-        if (placeDTO.getContactInfo() != null) place.setContactInfo(placeDTO.getContactInfo());
+        if (placeDTO.getContactInfo() != null) {
+            validateContactPhone(placeDTO.getContactInfo());
+            place.setContactInfo(placeDTO.getContactInfo());
+        }
         if (placeDTO.getBusinessHours() != null) place.setBusinessHours(placeDTO.getBusinessHours());
         if (placeDTO.getIsActive() != null) place.setIsActive(placeDTO.getIsActive());
 
@@ -270,6 +277,17 @@ public class PlaceService {
 
     public List<Place> getTopRatedPlaces(int limit) {
         return placeRepository.findTopByOrderByRatingDesc(PageRequest.of(0, limit));
+    }
+
+    private static void validateContactPhone(Map<String, String> contactInfo) {
+        if (contactInfo == null) return;
+        String phone = contactInfo.get("phone");
+        if (phone == null || phone.isBlank()) return;
+        String trimmed = phone.trim();
+        if (!MOBILE_NUMBER.matcher(trimmed).matches()) {
+            throw new IllegalArgumentException("Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9");
+        }
+        contactInfo.put("phone", trimmed);
     }
     
 }

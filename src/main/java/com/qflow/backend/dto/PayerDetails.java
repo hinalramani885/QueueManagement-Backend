@@ -8,14 +8,14 @@ import java.util.regex.Pattern;
  * All fields are optional; when present they are validated and normalised.
  *
  * @param name            payer's full name
- * @param phone           payer's mobile number (digits, optional leading +)
+ * @param phone           payer's 10-digit mobile number starting with 6, 7, 8, or 9
  * @param upiId           payer's UPI ID / VPA, e.g. {@code name@okaxis} (optional, stored for the record)
  * @param preferredMethod payment method chosen on our page: upi, card, netbanking or wallet
  */
 public record PayerDetails(String name, String phone, String upiId, String preferredMethod) {
 
     private static final Pattern UPI_ID = Pattern.compile("^[a-zA-Z0-9.\\-_]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$");
-    private static final Pattern PHONE = Pattern.compile("^\\+?[0-9]{10,13}$");
+    private static final Pattern PHONE = Pattern.compile("^[6-9]\\d{9}$");
     private static final java.util.Set<String> METHODS = java.util.Set.of("upi", "card", "netbanking", "wallet");
 
     public static final PayerDetails EMPTY = new PayerDetails(null, null, null, null);
@@ -29,9 +29,8 @@ public record PayerDetails(String name, String phone, String upiId, String prefe
 
         String cleanPhone = blankToNull(phone);
         if (cleanPhone != null) {
-            cleanPhone = cleanPhone.replaceAll("[\\s-]", "");
             if (!PHONE.matcher(cleanPhone).matches()) {
-                throw new IllegalArgumentException("Invalid mobile number");
+                throw new IllegalArgumentException("Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9");
             }
         }
 

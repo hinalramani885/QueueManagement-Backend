@@ -29,6 +29,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -64,6 +65,7 @@ public class PaymentService {
      */
     public Order createOrder(String email, Role role, String tokenType, String adminId, String placeId,
                              PayerDetails payer) throws Exception {
+        String normalizedEmail = normalizeEmail(email);
         PayerDetails details = payer != null ? payer : PayerDetails.EMPTY;
         String orderPlaceId = null;
         if (role == Role.PROVIDER) {
@@ -82,9 +84,15 @@ public class PaymentService {
             // Without a place or admin this is an independent provider ("Be a Provider" sign-up): they add
             // their own place after registering.
         }
-        log.info("Initiating order creation | email={}, role={}, tokenType={}", email, role, tokenType);
+        log.info("Initiating order creation | email={}, role={}, tokenType={}", normalizedEmail, role, tokenType);
 
-        RazorpayClient razorpayClient = new RazorpayClient(RAZORPAY_KEY, RAZORPAY_SECRET);
+        String key = RAZORPAY_KEY != null ? RAZORPAY_KEY.trim() : "";
+        String secret = RAZORPAY_SECRET != null ? RAZORPAY_SECRET.trim() : "";
+        if (key.isEmpty() || secret.isEmpty()) {
+            throw new IllegalStateException("Razorpay is not configured. Set RAZORPAY_KEY and RAZORPAY_SECRET in the backend .env.");
+        }
+
+        RazorpayClient razorpayClient = new RazorpayClient(key, secret);
 
         int amount;
         try {
@@ -146,7 +154,7 @@ public class PaymentService {
             Payment payment = Payment.builder()
                     .razorpayOrderId(order.get("id"))
                     .amount(amount)
-                    .createdForEmail(email)
+                    .createdForEmail(normalizedEmail)
                     .role(role)
                     .tokenType(tokenType)
                     .currency("INR")
@@ -266,11 +274,13 @@ public class PaymentService {
      * Razorpay is not configured or unreachable, because the verified signature already proves the payment.
      */
     JSONObject fetchRazorpayPayment(String paymentId) {
-        if (RAZORPAY_KEY == null || !RAZORPAY_KEY.startsWith("rzp_") || RAZORPAY_SECRET == null || RAZORPAY_SECRET.isBlank()) {
+        String key = RAZORPAY_KEY != null ? RAZORPAY_KEY.trim() : "";
+        String secret = RAZORPAY_SECRET != null ? RAZORPAY_SECRET.trim() : "";
+        if (!key.startsWith("rzp_") || secret.isEmpty()) {
             return null;
         }
         try {
-            RazorpayClient client = new RazorpayClient(RAZORPAY_KEY, RAZORPAY_SECRET);
+            RazorpayClient client = new RazorpayClient(key, secret);
             return client.payments.fetch(paymentId).toJson();
         } catch (Exception e) {
             log.warn("Could not fetch payment details from Razorpay | paymentId={}, error={}", paymentId, e.getMessage());
@@ -302,12 +312,13 @@ public class PaymentService {
 
     /** Razorpay checkout signature = hex(HMAC_SHA256(orderId + "|" + paymentId, keySecret)). */
     boolean isValidSignature(String orderId, String paymentId, String signature) {
-        if (signature == null || signature.isBlank() || RAZORPAY_SECRET == null || RAZORPAY_SECRET.isBlank()) {
+        String secret = RAZORPAY_SECRET != null ? RAZORPAY_SECRET.trim() : "";
+        if (signature == null || signature.isBlank() || secret.isEmpty()) {
             return false;
         }
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(RAZORPAY_SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             byte[] digest = mac.doFinal((orderId + "|" + paymentId).getBytes(StandardCharsets.UTF_8));
             String expected = HexFormat.of().formatHex(digest);
             return MessageDigest.isEqual(
@@ -380,7 +391,9 @@ public class PaymentService {
     }
 
     public String getAdminIdFromOrder(String orderId) throws RazorpayException {
-        RazorpayClient razorpayClient = new RazorpayClient(RAZORPAY_KEY, RAZORPAY_SECRET);
+        String key = RAZORPAY_KEY != null ? RAZORPAY_KEY.trim() : "";
+        String secret = RAZORPAY_SECRET != null ? RAZORPAY_SECRET.trim() : "";
+        RazorpayClient razorpayClient = new RazorpayClient(key, secret);
         try {
             Order order = razorpayClient.orders.fetch(orderId);
             Object notes = order.get("notes");
@@ -390,5 +403,9 @@ public class PaymentService {
             log.error("Failed to fetch order details for orderId={}", orderId, e);
             throw new RuntimeException("Failed to retrieve admin ID from order", e);
         }
+    }
+
+    private static String normalizeEmail(String email) {
+        return email == null ? null : email.trim().toLowerCase(Locale.ROOT);
     }
 }

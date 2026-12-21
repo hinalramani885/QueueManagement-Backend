@@ -76,7 +76,7 @@ public class NotificationPreferenceIntegrationTest extends BaseIntegrationTest {
         adminReq.setName("Admin");
         adminReq.setEmail("admin@test.com");
         adminReq.setPassword("AdminPass123");
-        adminReq.setPhoneNumber("1111111111");
+        adminReq.setPhoneNumber("9111111111");
         adminReq.setRole(Role.ADMIN);
         adminReq.setToken(adminPurchaseToken.getTokenValue());
         ResponseEntity<String> regRes = restTemplate.postForEntity("/api/auth/register", adminReq, String.class);
@@ -138,7 +138,7 @@ public class NotificationPreferenceIntegrationTest extends BaseIntegrationTest {
         providerReq.setName("Provider");
         providerReq.setEmail("provider@test.com");
         providerReq.setPassword("ProvPass123");
-        providerReq.setPhoneNumber("2222222222");
+        providerReq.setPhoneNumber("8222222222");
         providerReq.setRole(Role.PROVIDER);
         providerReq.setToken(providerToken.getTokenValue());
         providerReq.setPlaceId(placeId);
@@ -193,7 +193,7 @@ public class NotificationPreferenceIntegrationTest extends BaseIntegrationTest {
         userReq.setName("User");
         userReq.setEmail("user@test.com");
         userReq.setPassword("UserPass123");
-        userReq.setPhoneNumber("3333333333");
+        userReq.setPhoneNumber("7333333333");
         userReq.setRole(Role.USER);
         ResponseEntity<String> regRes = restTemplate.postForEntity("/api/auth/register", userReq, String.class);
         assertThat(regRes.getStatusCode()).isEqualTo(HttpStatus.OK);
