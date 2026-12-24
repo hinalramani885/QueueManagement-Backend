@@ -393,13 +393,19 @@ class AuthServiceTest {
         when(otpRepository.findByEmail(email)).thenReturn(Optional.of(otpDoc));
         when(userRepository.findByEmail(email)).thenReturn(Optional.of(testUser));
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(jwtProvider.generateToken(testUser)).thenReturn("jwt-after-verify");
 
-        String result = authService.verifyEmail(email, otp);
+        JwtResponse result = authService.verifyEmail(email, otp);
 
-        assertEquals("Email verified successfully", result);
+        assertNotNull(result);
+        assertEquals("jwt-after-verify", result.getToken());
+        assertEquals(testUser.getRole().name(), result.getRole());
+        assertEquals(testUser.getId(), result.getUserId());
+        assertTrue(result.getIsVerified());
         assertTrue(testUser.getIsVerified());
         verify(otpRepository).delete(otpDoc);
         verify(userRepository).save(testUser);
+        verify(jwtProvider).generateToken(testUser);
     }
 
     @Test

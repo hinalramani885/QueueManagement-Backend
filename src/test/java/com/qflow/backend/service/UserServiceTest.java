@@ -1,6 +1,7 @@
 package com.qflow.backend.service;
 
 import com.qflow.backend.dto.PasswordChangeRequest;
+import com.qflow.backend.dto.UserPreferencesUpdateRequest;
 import com.qflow.backend.dto.UserProfileUpdateRequest;
 import com.qflow.backend.model.User;
 import com.qflow.backend.repository.UserRepository;
@@ -358,5 +359,45 @@ class UserServiceTest {
         RuntimeException exception = assertThrows(RuntimeException.class,
                 () -> userService.removeFavoritePlace(userId, placeId));
         assertEquals("User not found", exception.getMessage());
+    }
+
+    // ================= UPDATE PREFERENCES =================
+
+    @Test
+    void updateUserPreferencesUpdatesAndPreservesFavorites() {
+        testUser.getPreferences().setFavoritePlaceIds(new ArrayList<>(List.of("place1")));
+        UserPreferencesUpdateRequest request = new UserPreferencesUpdateRequest();
+        request.setEmailNotifications(false);
+        request.setPushNotifications(true);
+        request.setDarkMode(true);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(testUser));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        User.UserPreferences updated = userService.updateUserPreferences(userId, request);
+
+        assertFalse(updated.getEmailNotifications());
+        assertTrue(updated.getPushNotifications());
+        assertTrue(updated.getDarkMode());
+        assertEquals(List.of("place1"), updated.getFavoritePlaceIds());
+        verify(userRepository).save(testUser);
+    }
+
+    @Test
+    void updateUserPreferencesPartialUpdatePreservesExistingValues() {
+        testUser.getPreferences().setEmailNotifications(false);
+        testUser.getPreferences().setPushNotifications(true);
+        testUser.getPreferences().setDarkMode(false);
+        UserPreferencesUpdateRequest request = new UserPreferencesUpdateRequest();
+        request.setDarkMode(true);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(testUser));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        User.UserPreferences updated = userService.updateUserPreferences(userId, request);
+
+        assertFalse(updated.getEmailNotifications());
+        assertTrue(updated.getPushNotifications());
+        assertTrue(updated.getDarkMode());
     }
 }
