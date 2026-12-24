@@ -5,6 +5,7 @@ import com.qflow.backend.config.RateLimitConfig;
 import com.qflow.backend.config.TestSecurityConfig;
 import com.qflow.backend.dto.PasswordChangeRequest;
 import com.qflow.backend.dto.PlaceDTO;
+import com.qflow.backend.dto.UserPreferencesUpdateRequest;
 import com.qflow.backend.dto.UserProfileUpdateRequest;
 import com.qflow.backend.dto.UserTokenHistoryDTO;
 import com.qflow.backend.model.Place;
@@ -345,5 +346,32 @@ class UserControllerTest {
                         .file(file))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.imageUrl").value(imageUrl));
+    }
+
+    @Test
+    @WithMockUser(username = userId)
+    void updateUserPreferences_Success() throws Exception {
+        UserPreferencesUpdateRequest request = new UserPreferencesUpdateRequest();
+        request.setEmailNotifications(false);
+        request.setPushNotifications(true);
+        request.setDarkMode(true);
+
+        User.UserPreferences saved = User.UserPreferences.builder()
+                .emailNotifications(false)
+                .pushNotifications(true)
+                .darkMode(true)
+                .favoritePlaceIds(List.of("place1"))
+                .build();
+        when(userService.updateUserPreferences(eq(userId), any(UserPreferencesUpdateRequest.class)))
+                .thenReturn(saved);
+
+        mockMvc.perform(put("/api/user/preferences")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.emailNotifications").value(false))
+                .andExpect(jsonPath("$.pushNotifications").value(true))
+                .andExpect(jsonPath("$.darkMode").value(true))
+                .andExpect(jsonPath("$.favoritePlaceIds[0]").value("place1"));
     }
 }

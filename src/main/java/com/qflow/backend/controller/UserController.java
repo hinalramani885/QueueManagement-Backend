@@ -2,9 +2,11 @@ package com.qflow.backend.controller;
 
 import com.qflow.backend.dto.PasswordChangeRequest;
 import com.qflow.backend.dto.PlaceDTO;
+import com.qflow.backend.dto.UserPreferencesUpdateRequest;
 import com.qflow.backend.dto.UserProfileUpdateRequest;
 import com.qflow.backend.dto.UserTokenHistoryDTO;
 import com.qflow.backend.model.Place;
+import com.qflow.backend.model.User;
 import com.qflow.backend.service.FileStorageService;
 import com.qflow.backend.service.PlaceService;
 import com.qflow.backend.service.UserService;
@@ -69,6 +71,19 @@ public class UserController {
             log.error("Failed to update profile for userId: {}. Error: {}", userId, e.getMessage());
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(e.getMessage());
         }
+    }
+
+    @PutMapping("/preferences")
+    @Authenticated
+    @Operation(summary = "Update user preferences", description = "Updates the authenticated user's notification and theme preferences in MongoDB.")
+    @ApiResponse(responseCode = "200", description = "Preferences updated successfully")
+    @ApiResponse(responseCode = "401", description = "Unauthorized")
+    @ApiResponse(responseCode = "404", description = "User not found")
+    public ResponseEntity<User.UserPreferences> updateUserPreferences(@RequestBody UserPreferencesUpdateRequest request) {
+        String userId = getCurrentUserId();
+        log.info("Starting API call: PUT /api/user/preferences for userId: {}", userId);
+        User.UserPreferences updated = userService.updateUserPreferences(userId, request);
+        return ResponseEntity.ok(updated);
     }
 
     @PutMapping("/password")

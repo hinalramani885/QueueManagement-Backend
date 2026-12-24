@@ -1,6 +1,7 @@
 package com.qflow.backend.service;
 
 import com.qflow.backend.dto.PasswordChangeRequest;
+import com.qflow.backend.dto.UserPreferencesUpdateRequest;
 import com.qflow.backend.dto.UserProfileUpdateRequest;
 import com.qflow.backend.dto.UserTokenHistoryDTO;
 import com.qflow.backend.enums.TokenStatus;
@@ -64,6 +65,36 @@ public class UserService {
             log.error("Failed to update user profile for user ID: {}. Error: {}", userId, e.getMessage());
             throw e;
         }
+    }
+
+    public User.UserPreferences updateUserPreferences(String userId, UserPreferencesUpdateRequest request) {
+        log.info("Updating preferences for user ID: {}", userId);
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        User.UserPreferences prefs = user.getPreferences();
+        if (prefs == null) {
+            prefs = User.UserPreferences.builder()
+                    .emailNotifications(true)
+                    .pushNotifications(true)
+                    .darkMode(false)
+                    .favoritePlaceIds(new ArrayList<>())
+                    .build();
+        }
+        if (request.getEmailNotifications() != null) {
+            prefs.setEmailNotifications(request.getEmailNotifications());
+        }
+        if (request.getPushNotifications() != null) {
+            prefs.setPushNotifications(request.getPushNotifications());
+        }
+        if (request.getDarkMode() != null) {
+            prefs.setDarkMode(request.getDarkMode());
+        }
+
+        user.setPreferences(prefs);
+        userRepository.save(user);
+        log.info("Preferences successfully updated for user ID: {}", userId);
+        return prefs;
     }
 
     public void changePassword(String userId, PasswordChangeRequest request) {

@@ -62,12 +62,13 @@ public class AuthController {
 
 
     @PostMapping("/verify-email")
-    @Operation(summary = "Verify email with OTP")
-    @ApiResponse(responseCode = "200", description = "Email verified")
+    @Operation(summary = "Verify email with OTP", description = "Verifies the user's email and returns a JWT session so they can go straight to their dashboard.")
+    @ApiResponse(responseCode = "200", description = "Email verified and user logged in",
+            content = @Content(schema = @Schema(implementation = JwtResponse.class)))
     @ApiResponse(responseCode = "400", description = "Invalid or expired OTP")
     public ResponseEntity<?> verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
         try {
-            String response = authService.verifyEmail(request.getEmail(), request.getOtp());
+            JwtResponse response = authService.verifyEmail(request.getEmail(), request.getOtp());
             return ResponseEntity.ok(response);
         } catch (RuntimeException e) {
             return ResponseEntity.badRequest().body(e.getMessage());

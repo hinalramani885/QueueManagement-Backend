@@ -63,9 +63,13 @@ public class AuthService {
         log.info("Login successful for email: {} | Role: {}", user.getEmail(), user.getRole());
 
         Map<String, Object> details = new HashMap<>();
-        details.put("email", request.getEmail());
+        details.put("email", email);
         auditLogService.logEvent("USER_LOGIN", "User logged in", details);
 
+        return buildJwtResponse(user, jwtToken);
+    }
+
+    private JwtResponse buildJwtResponse(User user, String jwtToken) {
         return new JwtResponse(
                 jwtToken,
                 user.getRole().name(),
@@ -225,7 +229,7 @@ public class AuthService {
         log.info("Verification OTP sent to {}", email);
     }
 
-    public String verifyEmail(String email, String otp) {
+    public JwtResponse verifyEmail(String email, String otp) {
         String normalizedEmail = normalizeEmail(email);
         log.info("Verifying email {} with OTP", normalizedEmail);
         Optional<OtpDocument> otpDocOpt = otpRepository.findByEmail(normalizedEmail);
@@ -242,12 +246,22 @@ public class AuthService {
 
         User user = userRepository.findByEmail(normalizedEmail)
                 .orElseThrow(() -> new RuntimeException("User not found"));
+        if (user.getIsActive() != null && !user.getIsActive()) {
+            throw new RuntimeException("Your account has been disabled. Please contact support.");
+        }
         user.setIsVerified(true);
         userRepository.save(user);
 
         otpRepository.delete(otpDoc);
-        log.info("Email {} verified successfully", normalizedEmail);
-        return "Email verified successfully";
+
+        String jwtToken = jwtProvider.generateToken(user);
+        Map<String, Object> details = new HashMap<>();
+        details.put("email", normalizedEmail);
+        details.put("role", user.getRole().name());
+        auditLogService.logEvent("EMAIL_VERIFIED", "Email verified and user signed in", details);
+
+        log.info("Email {} verified successfully; issuing JWT for role {}", normalizedEmail, user.getRole());
+        return buildJwtResponse(user, jwtToken);
     }
 
     public String resendVerificationOtp(String email) {
