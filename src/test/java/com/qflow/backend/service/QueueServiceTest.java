@@ -71,6 +71,12 @@ class QueueServiceTest {
     private QRCodeService qrCodeService;
 
     @Mock
+    private EmailService emailService;
+
+    @Mock
+    private SmsService smsService;
+
+    @Mock
     private CatalogAccessService catalogAccessService;
 
     @InjectMocks
@@ -1062,5 +1068,111 @@ class QueueServiceTest {
         assertEquals("Meera Shah", resp.getCustomerName());
         assertEquals("Dr. Mehta", resp.getProviderName());
         assertEquals("QR_GUEST", resp.getEntrySource());
+    }
+
+    @Test
+    void qrGuestJoinWhenQueueNotStartedAndNext_SendsBothGeneratedAndNextTurnEmailAndSms() {
+        Place place = new Place();
+        place.setId(placeId);
+        place.setName("City Clinic");
+        place.setIsActive(true);
+
+        Service service = new Service();
+        service.setId(serviceId);
+        service.setAverageServiceTime(7);
+
+        testQueue.setPlaceId(placeId);
+        testQueue.setServiceId(serviceId);
+        testQueue.setServiceName("OPD Queue");
+        testQueue.setQrToken("QUEUEQR999");
+        testQueue.setIsActive(true);
+        testQueue.setTokenCounter(0);
+
+        GuestJoinQrRequest req = new GuestJoinQrRequest();
+        req.setName("Karan Patel");
+        req.setPhone("9876543210");
+        req.setEmail("karan@example.com");
+
+        when(queueRepository.findByQrToken("QUEUEQR999")).thenReturn(Optional.of(testQueue));
+        when(placeService.getPlaceById(placeId)).thenReturn(place);
+        when(serviceService.getServiceById(serviceId)).thenReturn(service);
+        when(queueRepository.save(any(Queue.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findById(providerId)).thenReturn(Optional.of(User.builder().id(providerId).name("Dr. Shah").build()));
+
+        queueService.addGuestTokenByQueueQr("QUEUEQR999", req);
+
+        // Both emails sent: (1) Token Generated with "Queue has not started yet" + 7 min per token, AND (2) Next Turn!
+        verify(emailService).sendTokenGeneratedEmail(
+                eq("karan@example.com"), eq("Karan Patel"), eq("T-001"), eq("OPD Queue"),
+                eq("City Clinic"), eq("Dr. Shah"), eq("Queue has not started yet"),
+                eq(7), eq(1), eq(0), eq(0), contains("/join/queue/QUEUEQR999")
+        );
+        verify(emailService).sendNextTurnEmail(
+                eq("karan@example.com"), eq("Karan Patel"), eq("T-001"), eq("OPD Queue"),
+                eq("City Clinic"), eq("Dr. Shah"), eq("Queue has not started yet"),
+                eq(7), contains("/join/queue/QUEUEQR999")
+        );
+        // Both SMS sent too!
+        verify(smsService).sendTokenGeneratedSms(
+                eq("9876543210"), eq("Karan Patel"), eq("T-001"), eq("OPD Queue"),
+                eq("City Clinic"), eq("Queue has not started yet"), eq(7), eq(1),
+                contains("/join/queue/QUEUEQR999")
+        );
+        verify(smsService).sendNextTurnSms(
+                eq("9876543210"), eq("Karan Patel"), eq("T-001"), eq("OPD Queue"),
+                eq("City Clinic"), eq("Queue has not started yet"), eq(7),
+                contains("/join/queue/QUEUEQR999")
+        );
+    }
+
+    @Test
+    void serveNextAndCompleteSendThankYouAndNextTurnNotifications() {
+        Place place = new Place();
+        place.setId(placeId);
+        place.setName("City Clinic");
+
+        QueueToken t1 = new QueueToken(queueId + "-T-001", "GUEST-1", "First Guest", TokenStatus.IN_SERVICE.toString(), LocalDateTime.now().minusMinutes(5));
+        t1.setIsGuest(true);
+        t1.setGuestEmail("first@example.com");
+        t1.setGuestPhone("9000000001");
+
+        QueueToken t2 = new QueueToken(queueId + "-T-002", "GUEST-2", "Second Guest", TokenStatus.WAITING.toString(), LocalDateTime.now().minusMinutes(3));
+        t2.setIsGuest(true);
+        t2.setGuestEmail("second@example.com");
+        t2.setGuestPhone("9000000002");
+        t2.setNextTurnNotified(true); // already notified
+
+        QueueToken t3 = new QueueToken(queueId + "-T-003", "GUEST-3", "Third Guest", TokenStatus.WAITING.toString(), LocalDateTime.now().minusMinutes(1));
+        t3.setIsGuest(true);
+        t3.setGuestEmail("third@example.com");
+        t3.setGuestPhone("9000000003");
+
+        testQueue.setPlaceId(placeId);
+        testQueue.setServiceName("OPD Queue");
+        testQueue.getTokens().addAll(List.of(t1, t2, t3));
+
+        when(queueRepository.findById(queueId)).thenReturn(Optional.of(testQueue));
+        when(placeService.getPlaceById(placeId)).thenReturn(place);
+        when(queueRepository.save(any(Queue.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findById(providerId)).thenReturn(Optional.of(User.builder().id(providerId).name("Dr. Shah").build()));
+
+        // Serving next auto-completes T-001 (Thank You!) -> moves T-002 to IN_SERVICE -> T-003 becomes NEXT (Next Turn alert!)
+        queueService.serveNextToken(queueId);
+
+        verify(emailService).sendTokenCompletedEmail(
+                eq("first@example.com"), eq("First Guest"), eq("T-001"), eq("OPD Queue"),
+                eq("City Clinic"), eq("Dr. Shah"), anyString(), anyString()
+        );
+        verify(smsService).sendTokenCompletedSms(
+                eq("9000000001"), eq("First Guest"), eq("T-001"), eq("OPD Queue"), eq("City Clinic")
+        );
+        verify(emailService).sendNextTurnEmail(
+                eq("third@example.com"), eq("Third Guest"), eq("T-003"), eq("OPD Queue"),
+                eq("City Clinic"), eq("Dr. Shah"), eq("T-002"), eq(5), anyString()
+        );
+        verify(smsService).sendNextTurnSms(
+                eq("9000000003"), eq("Third Guest"), eq("T-003"), eq("OPD Queue"),
+                eq("City Clinic"), eq("T-002"), eq(5), anyString()
+        );
     }
 }
