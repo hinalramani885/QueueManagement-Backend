@@ -216,6 +216,74 @@ public class FeedbackController {
         }
     }
 
+    @PostMapping("/place/{placeId}")
+    @UserOnly
+    @Operation(summary = "Submit a direct 1-5 star review for a place")
+    public ResponseEntity<?> submitPlaceReview(
+            @PathVariable String placeId,
+            @RequestBody Map<String, Object> body,
+            Authentication authentication) {
+        String userId = authentication.getName();
+        Integer rating = parseRating(body.get("rating"));
+        if (rating == null || rating < 1 || rating > 5) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Please select a rating between 1 and 5 stars."));
+        }
+        String comment = body.get("comment") != null ? body.get("comment").toString().trim() : "";
+        if (comment.length() > 500) {
+            comment = comment.substring(0, 500);
+        }
+        try {
+            Feedback saved = feedbackService.submitPlaceReview(
+                    placeId, userId, rating, comment,
+                    parseRating(body.get("staffRating")),
+                    parseRating(body.get("serviceRating")),
+                    parseRating(body.get("waitTimeRating"))
+            );
+            return ResponseEntity.ok(saved);
+        } catch (Exception e) {
+            log.error("Error submitting place review for place {}: {}", placeId, e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not submit review."));
+        }
+    }
+
+    @PostMapping("/guest")
+    @Operation(summary = "Submit 1-5 star feedback for a QR guest token (public)")
+    public ResponseEntity<?> submitGuestFeedback(@Valid @RequestBody FeedbackDTO feedbackDTO) {
+        try {
+            Feedback saved = feedbackService.submitGuestFeedback(
+                    feedbackDTO.getQueueId(),
+                    feedbackDTO.getTokenId(),
+                    feedbackDTO.getRating(),
+                    feedbackDTO.getComment(),
+                    feedbackDTO.getStaffRating(),
+                    feedbackDTO.getServiceRating(),
+                    feedbackDTO.getWaitTimeRating()
+            );
+            return ResponseEntity.ok(saved);
+        } catch (com.qflow.backend.exception.UserAlreadyInQueueException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", e.getMessage()));
+        } catch (com.qflow.backend.exception.ResourceNotFoundException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
+        } catch (com.qflow.backend.exception.AccessDeniedException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Error submitting guest feedback for token {}: {}", feedbackDTO.getTokenId(), e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Could not submit feedback."));
+        }
+    }
+
+    private Integer parseRating(Object raw) {
+        if (raw == null) return null;
+        try {
+            int val = Integer.parseInt(raw.toString());
+            return (val >= 1 && val <= 5) ? val : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     @GetMapping("/recent")
     @Operation(summary = "Get recent feedback", description = "Returns a limited number of recent feedback entries for public display.")
     public ResponseEntity<List<FeedbackDTO>> getRecentFeedback(@RequestParam(defaultValue = "5") int limit) {
