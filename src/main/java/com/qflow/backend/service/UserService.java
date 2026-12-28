@@ -203,25 +203,71 @@ public class UserService {
         }
     }
 
+    private String normalizeDigitsForMatch(String phone) {
+        if (phone == null || phone.isBlank()) {
+            return null;
+        }
+        String digits = phone.replaceAll("[^0-9]", "");
+        if (digits.isEmpty()) {
+            return null;
+        }
+        return digits.length() > 10 ? digits.substring(digits.length() - 10) : digits;
+    }
+
+    private boolean isTokenOwnedByUser(QueueToken token, String userId, String normalizedEmail, String normalizedPhone) {
+        if (token == null) {
+            return false;
+        }
+        if (userId != null && userId.equals(token.getUserId())) {
+            return true;
+        }
+        if (normalizedEmail != null && token.getGuestEmail() != null
+                && normalizedEmail.equalsIgnoreCase(token.getGuestEmail().trim())) {
+            return true;
+        }
+        if (normalizedPhone != null && token.getGuestPhone() != null) {
+            String tokenPhone = normalizeDigitsForMatch(token.getGuestPhone());
+            return normalizedPhone.equals(tokenPhone);
+        }
+        return false;
+    }
+
     public Map<String, Object> getUserTokenHistory(String userId, int days) {
-        log.info("Fetching token history for last {} days for user: {}", days, userId);
-        LocalDateTime start = LocalDateTime.now().minusDays(days).withHour(0).withMinute(0).withSecond(0);
+        log.info("Fetching token usage history for last {} days for user: {}", days, userId);
+        int safeDays = Math.max(days, 1);
+        LocalDate startDate = LocalDate.now().minusDays(safeDays - 1);
+        LocalDateTime start = startDate.atStartOfDay();
 
-        List<Queue> allQueues = queueRepository.findAll(); // inject QueueRepository
+        User user = userRepository.findById(userId).orElse(null);
+        String normalizedEmail = (user != null && user.getEmail() != null && !user.getEmail().isBlank())
+                ? user.getEmail().trim().toLowerCase() : null;
+        String normalizedPhone = (user != null) ? normalizeDigitsForMatch(user.getPhoneNumber()) : null;
 
-        Map<LocalDate, Long> dailyCounts = allQueues.stream()
-                .flatMap(q -> q.getTokens().stream())
-                .filter(t -> userId.equals(t.getUserId()))
-                .filter(t -> TokenStatus.COMPLETED.toString().equals(t.getStatus()))
-                .filter(t -> t.getCompletedAt() != null && t.getCompletedAt().isAfter(start))
-                .collect(Collectors.groupingBy(
-                        t -> t.getCompletedAt().toLocalDate(),
-                        Collectors.counting()
-                ));
+        List<Queue> allQueues = queueRepository.findAll();
+
+        Map<LocalDate, Long> dailyCounts = new HashMap<>();
+        long totalTokens = 0;
+        long completedTokens = 0;
+
+        for (Queue q : allQueues) {
+            if (q.getTokens() == null) continue;
+            for (QueueToken t : q.getTokens()) {
+                if (!isTokenOwnedByUser(t, userId, normalizedEmail, normalizedPhone)) continue;
+                LocalDateTime eventTime = t.getIssuedAt() != null ? t.getIssuedAt() : t.getCompletedAt();
+                if (eventTime == null || eventTime.isBefore(start)) continue;
+
+                LocalDate day = eventTime.toLocalDate();
+                dailyCounts.merge(day, 1L, Long::sum);
+                totalTokens++;
+                if (TokenStatus.COMPLETED.toString().equals(t.getStatus())) {
+                    completedTokens++;
+                }
+            }
+        }
 
         List<String> dates = new ArrayList<>();
         List<Long> counts = new ArrayList<>();
-        for (int i = days - 1; i >= 0; i--) {
+        for (int i = safeDays - 1; i >= 0; i--) {
             LocalDate date = LocalDate.now().minusDays(i);
             dates.add(date.toString());
             counts.add(dailyCounts.getOrDefault(date, 0L));
@@ -230,6 +276,8 @@ public class UserService {
         Map<String, Object> result = new HashMap<>();
         result.put("dates", dates);
         result.put("counts", counts);
+        result.put("totalTokens", totalTokens);
+        result.put("completedTokens", completedTokens);
         return result;
     }
 
@@ -265,62 +313,101 @@ public class UserService {
     }
 
     public List<UserTokenHistoryDTO> getUserTokenHistoryOptimized(String userId, int days, Pageable pageable) {
-        LocalDateTime cutoff = LocalDateTime.now().minusDays(days);
+        int safeDays = Math.max(days, 1);
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(safeDays);
 
-        // Aggregation pipeline
-        Aggregation agg = Aggregation.newAggregation(
-                Aggregation.unwind("tokens"),
-                Aggregation.match(Criteria.where("tokens.userId").is(userId)
-                        .and("tokens.issuedAt").gte(cutoff)
-                        .and("tokens.status").in(TokenStatus.COMPLETED.toString(), TokenStatus.CANCELLED.toString())),
-                Aggregation.sort(Sort.by(Sort.Direction.DESC, "tokens.issuedAt")),
-                Aggregation.skip(pageable.getOffset()),
-                Aggregation.limit(pageable.getPageSize()),
-                Aggregation.project()
-                        .and("tokens.tokenId").as("tokenId")
-                        .and("_id").as("queueId")
-                        .and("serviceName").as("serviceName")
-                        .and("placeId").as("placeId")
-                        .and("tokens.status").as("status")
-                        .and("tokens.issuedAt").as("issuedAt")
-                        .and("tokens.servedAt").as("servedAt")
-                        .and("tokens.completedAt").as("completedAt")
-                        .and("tokens.serviceDurationMinutes").as("serviceDurationMinutes")
-        );
+        User user = userRepository.findById(userId).orElse(null);
+        String normalizedEmail = (user != null && user.getEmail() != null && !user.getEmail().isBlank())
+                ? user.getEmail().trim().toLowerCase() : null;
+        String normalizedPhone = (user != null) ? normalizeDigitsForMatch(user.getPhoneNumber()) : null;
 
-        AggregationResults<UserTokenHistoryDTO> results = mongoTemplate.aggregate(agg, "queues", UserTokenHistoryDTO.class);
-        List<UserTokenHistoryDTO> history = results.getMappedResults();
+        List<Queue> allQueues = queueRepository.findAll();
+        List<UserTokenHistoryDTO> matched = new ArrayList<>();
 
-        if (history.isEmpty()) {
-            return history;
+        for (Queue queue : allQueues) {
+            if (queue.getTokens() == null) continue;
+            for (QueueToken token : queue.getTokens()) {
+                if (!isTokenOwnedByUser(token, userId, normalizedEmail, normalizedPhone)) continue;
+                LocalDateTime referenceTime = token.getIssuedAt() != null ? token.getIssuedAt() : token.getCompletedAt();
+                if (referenceTime != null && referenceTime.isBefore(cutoff)) continue;
+
+                UserTokenHistoryDTO dto = new UserTokenHistoryDTO();
+                dto.setTokenId(token.getTokenId());
+                dto.setQueueId(queue.getId());
+                dto.setServiceName(queue.getServiceName() != null ? queue.getServiceName() : "Queue");
+                dto.setPlaceId(queue.getPlaceId());
+                dto.setStatus(token.getStatus());
+                dto.setIssuedAt(token.getIssuedAt());
+                dto.setServedAt(token.getServedAt());
+                dto.setCompletedAt(token.getCompletedAt());
+                dto.setServiceDurationMinutes(token.getServiceDurationMinutes());
+                if (token.getServedAt() != null && token.getIssuedAt() != null) {
+                    dto.setWaitTimeMinutes(Math.max(0, Duration.between(token.getIssuedAt(), token.getServedAt()).toMinutes()));
+                }
+                if (dto.getServiceDurationMinutes() == null && token.getServedAt() != null && token.getCompletedAt() != null) {
+                    dto.setServiceDurationMinutes(Math.max(0, Duration.between(token.getServedAt(), token.getCompletedAt()).toMinutes()));
+                }
+                matched.add(dto);
+            }
         }
 
-        // Batch load place names
-        Set<String> placeIds = history.stream()
-                .map(UserTokenHistoryDTO::getPlaceId)
-                .collect(Collectors.toSet());
-        Map<String, String> placeNames = placeService.getPlacesByIds(new ArrayList<>(placeIds)).stream()
-                .collect(Collectors.toMap(Place::getId, Place::getName));
+        if (matched.isEmpty()) {
+            return matched;
+        }
 
-        // Batch load ratings
-        Set<String> tokenIds = history.stream()
-                .map(UserTokenHistoryDTO::getTokenId)
-                .collect(Collectors.toSet());
-        Map<String, Integer> ratings = feedbackRepository.findByTokenIdIn(tokenIds).stream()
-                .collect(Collectors.toMap(Feedback::getTokenId, Feedback::getRating));
-
-        // Enrich DTOs
-        history.forEach(dto -> {
-            dto.setPlaceName(placeNames.get(dto.getPlaceId()));
-            dto.setRating(ratings.get(dto.getTokenId()));
-
-            // Calculate wait time minutes if needed
-            if (dto.getServedAt() != null && dto.getIssuedAt() != null) {
-                dto.setWaitTimeMinutes(Duration.between(dto.getIssuedAt(), dto.getServedAt()).toMinutes());
-            }
+        // Sort newest first (null timestamps last)
+        matched.sort((a, b) -> {
+            LocalDateTime ta = a.getIssuedAt() != null ? a.getIssuedAt() : a.getCompletedAt();
+            LocalDateTime tb = b.getIssuedAt() != null ? b.getIssuedAt() : b.getCompletedAt();
+            if (ta == null && tb == null) return 0;
+            if (ta == null) return 1;
+            if (tb == null) return -1;
+            return tb.compareTo(ta);
         });
 
-        return history;
+        int offset = (int) Math.min(pageable.getOffset(), matched.size());
+        int end = Math.min(offset + pageable.getPageSize(), matched.size());
+        List<UserTokenHistoryDTO> pageItems = new ArrayList<>(matched.subList(offset, end));
+
+        // Safely resolve place names without crashing on non-ObjectId or deleted places
+        Map<String, String> placeNames = new HashMap<>();
+        for (UserTokenHistoryDTO dto : pageItems) {
+            String pid = dto.getPlaceId();
+            if (pid == null || pid.isBlank() || placeNames.containsKey(pid)) continue;
+            try {
+                Place place = placeService.getPlaceById(pid);
+                if (place != null && place.getName() != null) {
+                    placeNames.put(pid, place.getName());
+                }
+            } catch (Exception ignored) {
+                placeNames.put(pid, "Unknown Place");
+            }
+        }
+
+        // Safely load ratings
+        Set<String> tokenIds = pageItems.stream()
+                .map(UserTokenHistoryDTO::getTokenId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<String, Integer> ratings = new HashMap<>();
+        if (!tokenIds.isEmpty()) {
+            try {
+                for (Feedback fb : feedbackRepository.findByTokenIdIn(tokenIds)) {
+                    if (fb != null && fb.getTokenId() != null && fb.getRating() != null) {
+                        ratings.putIfAbsent(fb.getTokenId(), fb.getRating());
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("Could not enrich token history ratings: {}", e.getMessage());
+            }
+        }
+
+        pageItems.forEach(dto -> {
+            dto.setPlaceName(placeNames.getOrDefault(dto.getPlaceId(), "—"));
+            dto.setRating(ratings.get(dto.getTokenId()));
+        });
+
+        return pageItems;
     }
 
     public void updateProfileImage(String userId, String imageUrl) {

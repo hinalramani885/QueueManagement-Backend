@@ -163,7 +163,12 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(
                                 HttpMethod.POST,
-                                "/api/feedback"
+                                "/api/feedback/guest"
+                        ).permitAll()
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/feedback",
+                                "/api/feedback/place/**"
                         ).hasRole("USER")
                         .requestMatchers(HttpMethod.POST, "/api/payment/confirm-provider-bulk").hasRole("ADMIN")
                         .requestMatchers("/api/export/**").hasAnyRole("PROVIDER", "ADMIN")

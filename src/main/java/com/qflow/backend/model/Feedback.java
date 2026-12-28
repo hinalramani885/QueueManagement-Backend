@@ -52,6 +52,9 @@ public class Feedback {
     @Field("waitTimeRating")
     private Integer waitTimeRating;
 
+    @Field("reviewerName")
+    private String reviewerName;
+
     @Field("createdAt")
     private LocalDateTime createdAt;
 

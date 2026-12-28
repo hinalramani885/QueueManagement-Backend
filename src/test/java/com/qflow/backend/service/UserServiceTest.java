@@ -30,6 +30,15 @@ class UserServiceTest {
     @Mock
     private PasswordEncoder passwordEncoder;
 
+    @Mock
+    private com.qflow.backend.repository.QueueRepository queueRepository;
+
+    @Mock
+    private com.qflow.backend.repository.FeedbackRepository feedbackRepository;
+
+    @Mock
+    private PlaceService placeService;
+
     @InjectMocks
     private UserService userService;
 
@@ -399,5 +408,62 @@ class UserServiceTest {
         assertFalse(updated.getEmailNotifications());
         assertTrue(updated.getPushNotifications());
         assertTrue(updated.getDarkMode());
+    }
+
+    // ================= TOKEN HISTORY & USAGE =================
+
+    @Test
+    void getUserTokenHistory_IncludesAppAndMatchingGuestTokensAcrossStatuses() {
+        com.qflow.backend.model.Queue queue = new com.qflow.backend.model.Queue("prov1", "OPD", "place1", "svc1");
+        queue.setId("q1");
+
+        com.qflow.backend.model.QueueToken appToken = new com.qflow.backend.model.QueueToken(
+                "q1-T-001", userId, "John Doe", "COMPLETED", java.time.LocalDateTime.now().minusDays(1));
+        com.qflow.backend.model.QueueToken guestByEmail = new com.qflow.backend.model.QueueToken(
+                "q1-T-002", "GUEST-1", "John Doe", "WAITING", java.time.LocalDateTime.now());
+        guestByEmail.setIsGuest(true);
+        guestByEmail.setGuestEmail("JOHN@example.com");
+        com.qflow.backend.model.QueueToken guestByPhone = new com.qflow.backend.model.QueueToken(
+                "q1-T-003", "GUEST-2", "John Doe", "IN_SERVICE", java.time.LocalDateTime.now());
+        guestByPhone.setIsGuest(true);
+        guestByPhone.setGuestPhone("+91 12345 67890");
+        com.qflow.backend.model.QueueToken otherUser = new com.qflow.backend.model.QueueToken(
+                "q1-T-004", "someoneElse", "Other", "COMPLETED", java.time.LocalDateTime.now());
+
+        queue.getTokens().addAll(List.of(appToken, guestByEmail, guestByPhone, otherUser));
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(testUser));
+        when(queueRepository.findAll()).thenReturn(List.of(queue));
+
+        java.util.Map<String, Object> usage = userService.getUserTokenHistory(userId, 7);
+        assertEquals(3L, usage.get("totalTokens"));
+        assertEquals(1L, usage.get("completedTokens"));
+        assertEquals(7, ((List<?>) usage.get("dates")).size());
+    }
+
+    @Test
+    void getUserTokenHistoryOptimized_ReturnsAllMatchingStatusesAndSurvivesMissingPlace() {
+        com.qflow.backend.model.Queue queue = new com.qflow.backend.model.Queue("prov1", "Dental", "bad-place-id", "svc1");
+        queue.setId("q2");
+
+        com.qflow.backend.model.QueueToken guestToken = new com.qflow.backend.model.QueueToken(
+                "q2-T-001", "GUEST-9", "John Doe", "WAITING", java.time.LocalDateTime.now());
+        guestToken.setIsGuest(true);
+        guestToken.setGuestEmail("john@example.com");
+        queue.getTokens().add(guestToken);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(testUser));
+        when(queueRepository.findAll()).thenReturn(List.of(queue));
+        when(placeService.getPlaceById("bad-place-id")).thenThrow(new RuntimeException("Not found"));
+        when(feedbackRepository.findByTokenIdIn(anySet())).thenReturn(List.of());
+
+        var result = userService.getUserTokenHistoryOptimized(
+                userId, 30, org.springframework.data.domain.PageRequest.of(0, 20));
+
+        assertEquals(1, result.size());
+        assertEquals("q2-T-001", result.get(0).getTokenId());
+        assertEquals("Dental", result.get(0).getServiceName());
+        assertEquals("Unknown Place", result.get(0).getPlaceName());
+        assertEquals("WAITING", result.get(0).getStatus());
     }
 }

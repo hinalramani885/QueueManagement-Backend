@@ -39,6 +39,12 @@ public class FeedbackService {
             feedback.setProviderId(queue.getProviderId());
             feedback.setPlaceId(queue.getPlaceId());
             feedback.setServiceId(queue.getServiceId());
+            if ((feedback.getReviewerName() == null || feedback.getReviewerName().isBlank()) && feedback.getUserId() != null) {
+                userRepository.findById(feedback.getUserId())
+                        .map(User::getName)
+                        .filter(n -> n != null && !n.isBlank())
+                        .ifPresent(feedback::setReviewerName);
+            }
 
             // Save the feedback
             log.debug("Saving new feedback entry to the database.");
@@ -73,9 +79,87 @@ public class FeedbackService {
         return feedback;
     }
 
+    /** Allows a logged-in user to post a 1-5 star review directly on a place page. */
+    public Feedback submitPlaceReview(String placeId, String userId, Integer rating, String comment,
+                                      Integer staffRating, Integer serviceRating, Integer waitTimeRating) {
+        Place place = placeRepository.findById(placeId)
+                .orElseThrow(() -> new RuntimeException("Place not found"));
+        String reviewerName = userRepository.findById(userId)
+                .map(User::getName)
+                .filter(n -> n != null && !n.isBlank())
+                .orElse("Customer");
+
+        Feedback feedback = new Feedback();
+        feedback.setPlaceId(place.getId());
+        feedback.setTokenId("PLACE-REVIEW-" + java.util.UUID.randomUUID());
+        feedback.setUserId(userId);
+        feedback.setReviewerName(reviewerName);
+        feedback.setRating(rating);
+        feedback.setComment(comment);
+        feedback.setStaffRating(staffRating);
+        feedback.setServiceRating(serviceRating);
+        feedback.setWaitTimeRating(waitTimeRating);
+        feedback.setCreatedAt(java.time.LocalDateTime.now());
+
+        Feedback saved = feedbackRepository.save(feedback);
+        updatePlaceRatings(place.getId());
+        return saved;
+    }
+
+    /** Allows a QR guest customer to submit 1-5 star feedback for their own guest token. */
+    public Feedback submitGuestFeedback(String queueId, String tokenId, Integer rating, String comment,
+                                        Integer staffRating, Integer serviceRating, Integer waitTimeRating) {
+        if (feedbackRepository.findByTokenId(tokenId).isPresent()) {
+            throw new com.qflow.backend.exception.UserAlreadyInQueueException("Feedback has already been submitted for this token.");
+        }
+        Queue queue = queueRepository.findById(queueId)
+                .orElseThrow(() -> new com.qflow.backend.exception.ResourceNotFoundException("Queue not found"));
+        com.qflow.backend.model.QueueToken token = queue.getTokens().stream()
+                .filter(t -> java.util.Objects.equals(t.getTokenId(), tokenId))
+                .findFirst()
+                .orElseThrow(() -> new com.qflow.backend.exception.ResourceNotFoundException("Token not found in queue"));
+        if (!Boolean.TRUE.equals(token.getIsGuest())) {
+            throw new com.qflow.backend.exception.AccessDeniedException("Only guest tokens can use public guest feedback");
+        }
+
+        Feedback feedback = new Feedback();
+        feedback.setQueueId(queue.getId());
+        feedback.setTokenId(tokenId);
+        feedback.setUserId(token.getUserId());
+        feedback.setProviderId(queue.getProviderId());
+        feedback.setPlaceId(queue.getPlaceId());
+        feedback.setServiceId(queue.getServiceId());
+        feedback.setReviewerName(token.getUserName() != null && !token.getUserName().isBlank() ? token.getUserName() : "Guest");
+        feedback.setRating(rating);
+        feedback.setComment(comment);
+        feedback.setStaffRating(staffRating);
+        feedback.setServiceRating(serviceRating);
+        feedback.setWaitTimeRating(waitTimeRating);
+        feedback.setCreatedAt(java.time.LocalDateTime.now());
+
+        Feedback saved = feedbackRepository.save(feedback);
+        updatePlaceRatings(queue.getPlaceId());
+        if (queue.getProviderId() != null) {
+            updateProviderRatings(queue.getProviderId());
+        }
+        return saved;
+    }
+
     public List<Feedback> getFeedbackByPlaceId(String placeId) {
         log.info("Fetching all feedbacks for place ID: {}", placeId);
         List<Feedback> feedbacks = feedbackRepository.findByPlaceId(placeId);
+        for (Feedback fb : feedbacks) {
+            if ((fb.getReviewerName() == null || fb.getReviewerName().isBlank()) && fb.getUserId() != null
+                    && !fb.getUserId().startsWith("GUEST-")) {
+                userRepository.findById(fb.getUserId())
+                        .map(User::getName)
+                        .filter(n -> n != null && !n.isBlank())
+                        .ifPresent(fb::setReviewerName);
+            }
+            if (fb.getReviewerName() == null || fb.getReviewerName().isBlank()) {
+                fb.setReviewerName("Customer");
+            }
+        }
         log.info("Found {} feedbacks for place ID: {}", feedbacks.size(), placeId);
         return feedbacks;
     }
