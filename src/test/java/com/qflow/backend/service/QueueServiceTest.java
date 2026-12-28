@@ -1079,20 +1079,6 @@ class QueueServiceTest {
 
         testQueue.setPlaceId(placeId);
         testQueue.setQrToken("QUEUEQRTOKEN5678");
-    void qrGuestJoinWhenQueueNotStartedAndNext_SendsBothGeneratedAndNextTurnEmailAndSms() {
-        Place place = new Place();
-        place.setId(placeId);
-        place.setName("City Clinic");
-        place.setIsActive(true);
-
-        Service service = new Service();
-        service.setId(serviceId);
-        service.setAverageServiceTime(7);
-
-        testQueue.setPlaceId(placeId);
-        testQueue.setServiceId(serviceId);
-        testQueue.setServiceName("OPD Queue");
-        testQueue.setQrToken("QUEUEQR999");
         testQueue.setIsActive(true);
         testQueue.setTokenCounter(0);
 
@@ -1125,6 +1111,27 @@ class QueueServiceTest {
         // Ticket-code cancel still works for linked QR token
         GuestTokenResponse cancelled = queueService.cancelGuestTokenByQueueQr("QUEUEQRTOKEN5678", saved.getTokenId(), resp.getTicketCode());
         assertEquals("CANCELLED", cancelled.getStatus());
+    }
+
+    @Test
+    void qrGuestJoinWhenQueueNotStartedAndNext_SendsBothGeneratedAndNextTurnEmailAndSms() {
+        Place place = new Place();
+        place.setId(placeId);
+        place.setName("City Clinic");
+        place.setIsActive(true);
+
+        Service service = new Service();
+        service.setId(serviceId);
+        service.setAverageServiceTime(7);
+
+        testQueue.setPlaceId(placeId);
+        testQueue.setServiceId(serviceId);
+        testQueue.setServiceName("OPD Queue");
+        testQueue.setQrToken("QUEUEQR999");
+        testQueue.setIsActive(true);
+        testQueue.setTokenCounter(0);
+
+        GuestJoinQrRequest req = new GuestJoinQrRequest();
         req.setName("Karan Patel");
         req.setPhone("9876543210");
         req.setEmail("karan@example.com");
