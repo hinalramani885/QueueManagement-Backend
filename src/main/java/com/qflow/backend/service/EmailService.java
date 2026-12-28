@@ -181,4 +181,116 @@ public class EmailService {
             throw new RuntimeException("Failed to send reset email", e);
         }
     }
+
+    public void sendTokenGeneratedEmail(String toEmail, String customerName, String tokenId, String queueName,
+                                        String placeName, String providerName, String currentServing,
+                                        int perTokenMinutes, int position, int peopleAhead,
+                                        int estimatedWait, String liveTrackingLink) {
+        if (toEmail == null || toEmail.isBlank()) {
+            return;
+        }
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            applyQFlowSender(helper);
+
+            helper.setTo(toEmail.trim());
+            helper.setSubject("QFlow – Your Token " + tokenId + " is Generated (" + queueName + ")");
+
+            String htmlTemplate = loadHtmlTemplate("templates/guest-token-generated-template.html");
+            String processedHtml = htmlTemplate
+                    .replace("{{CUSTOMER_NAME}}", escapeHtml(customerName, "Customer"))
+                    .replace("{{TOKEN_ID}}", escapeHtml(tokenId, ""))
+                    .replace("{{QUEUE_NAME}}", escapeHtml(queueName, "Queue"))
+                    .replace("{{PLACE_NAME}}", escapeHtml(placeName, "Place"))
+                    .replace("{{PROVIDER_NAME}}", escapeHtml(providerName, "QFlow Provider"))
+                    .replace("{{CURRENT_SERVING}}", escapeHtml(currentServing, "Queue has not started yet"))
+                    .replace("{{PER_TOKEN_MINUTES}}", String.valueOf(perTokenMinutes))
+                    .replace("{{POSITION}}", String.valueOf(position))
+                    .replace("{{PEOPLE_AHEAD}}", String.valueOf(peopleAhead))
+                    .replace("{{ESTIMATED_WAIT}}", String.valueOf(estimatedWait))
+                    .replace("{{LIVE_TRACKING_LINK}}", liveTrackingLink);
+
+            helper.setText(processedHtml, true);
+            mailSender.send(message);
+            log.info("Token generated email sent to {} for token {}", toEmail, tokenId);
+        } catch (Exception e) {
+            log.error("Failed to send token generated email to {}: {}", toEmail, e.getMessage());
+        }
+    }
+
+    public void sendNextTurnEmail(String toEmail, String customerName, String tokenId, String queueName,
+                                  String placeName, String providerName, String currentServing,
+                                  int perTokenMinutes, String liveTrackingLink) {
+        if (toEmail == null || toEmail.isBlank()) {
+            return;
+        }
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            applyQFlowSender(helper);
+
+            helper.setTo(toEmail.trim());
+            helper.setSubject("QFlow Alert – You Are Next! Token " + tokenId + " (" + queueName + ")");
+
+            String htmlTemplate = loadHtmlTemplate("templates/next-turn-template.html");
+            String processedHtml = htmlTemplate
+                    .replace("{{CUSTOMER_NAME}}", escapeHtml(customerName, "Customer"))
+                    .replace("{{TOKEN_ID}}", escapeHtml(tokenId, ""))
+                    .replace("{{QUEUE_NAME}}", escapeHtml(queueName, "Queue"))
+                    .replace("{{PLACE_NAME}}", escapeHtml(placeName, "Place"))
+                    .replace("{{PROVIDER_NAME}}", escapeHtml(providerName, "QFlow Provider"))
+                    .replace("{{CURRENT_SERVING}}", escapeHtml(currentServing, "Queue has not started yet"))
+                    .replace("{{PER_TOKEN_MINUTES}}", String.valueOf(perTokenMinutes))
+                    .replace("{{LIVE_TRACKING_LINK}}", liveTrackingLink);
+
+            helper.setText(processedHtml, true);
+            mailSender.send(message);
+            log.info("Next turn email sent to {} for token {}", toEmail, tokenId);
+        } catch (Exception e) {
+            log.error("Failed to send next turn email to {}: {}", toEmail, e.getMessage());
+        }
+    }
+
+    public void sendTokenCompletedEmail(String toEmail, String customerName, String tokenId, String queueName,
+                                        String placeName, String providerName, String completedAtFormatted,
+                                        String appUrl) {
+        if (toEmail == null || toEmail.isBlank()) {
+            return;
+        }
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            applyQFlowSender(helper);
+
+            helper.setTo(toEmail.trim());
+            helper.setSubject("Thank You for Visiting " + placeName + " – QFlow (" + tokenId + ")");
+
+            String htmlTemplate = loadHtmlTemplate("templates/token-completed-template.html");
+            String processedHtml = htmlTemplate
+                    .replace("{{CUSTOMER_NAME}}", escapeHtml(customerName, "Customer"))
+                    .replace("{{TOKEN_ID}}", escapeHtml(tokenId, ""))
+                    .replace("{{QUEUE_NAME}}", escapeHtml(queueName, "Queue"))
+                    .replace("{{PLACE_NAME}}", escapeHtml(placeName, "Place"))
+                    .replace("{{PROVIDER_NAME}}", escapeHtml(providerName, "QFlow Provider"))
+                    .replace("{{COMPLETED_AT}}", escapeHtml(completedAtFormatted, "Just now"))
+                    .replace("{{APP_URL}}", appUrl);
+
+            helper.setText(processedHtml, true);
+            mailSender.send(message);
+            log.info("Thank you completion email sent to {} for token {}", toEmail, tokenId);
+        } catch (Exception e) {
+            log.error("Failed to send token completed email to {}: {}", toEmail, e.getMessage());
+        }
+    }
+
+    private String escapeHtml(String value, String fallback) {
+        String text = (value == null || value.isBlank()) ? fallback : value.trim();
+        return text
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
 }

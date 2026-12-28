@@ -38,9 +38,195 @@ public class QueueService {
     private final AuditLogService auditLogService;
     private final NotificationPreferenceRepository notificationPreferenceRepository;
     private final QRCodeService qrCodeService;
+    private final EmailService emailService;
+    private final SmsService smsService;
 
     @Value("${app.frontend-url:https://localhost:5173}")
     private String frontendUrl = "https://localhost:5173";
+
+    private static final java.time.format.DateTimeFormatter COMPLETED_TIME_FORMATTER =
+            java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm a");
+
+    private int getPerTokenServiceMinutes(Queue queue) {
+        if (queue != null && queue.getServiceId() != null && serviceService != null) {
+            try {
+                Service svc = serviceService.getServiceById(queue.getServiceId());
+                if (svc != null && svc.getAverageServiceTime() != null && svc.getAverageServiceTime() > 0) {
+                    return svc.getAverageServiceTime();
+                }
+            } catch (Exception ignored) {
+                // fallback to default 5 min
+            }
+        }
+        return 5;
+    }
+
+    private String formatCurrentServingForMessage(Queue queue) {
+        String nowServing = findNowServingToken(queue);
+        return (nowServing != null && !nowServing.isBlank()) ? nowServing : "Queue has not started yet";
+    }
+
+    private String resolveTrackingUrl(Queue queue, Place place, QueueToken token) {
+        String base = (frontendUrl == null || frontendUrl.isBlank()) ? "https://localhost:5173" : frontendUrl.trim();
+        if (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        if (token != null && !Boolean.TRUE.equals(token.getIsGuest())) {
+            return base + "/customer/queue/" + queue.getId();
+        }
+        if (queue != null && queue.getQrToken() != null && !queue.getQrToken().isBlank()) {
+            return base + "/join/queue/" + queue.getQrToken();
+        }
+        if (place != null && place.getQrToken() != null && !place.getQrToken().isBlank()) {
+            return base + "/join/" + place.getQrToken();
+        }
+        return base + "/customer/queue/" + (queue != null ? queue.getId() : "");
+    }
+
+    private String[] resolveRecipientContact(QueueToken token) {
+        if (token == null) return new String[]{null, null, "Customer"};
+        if (Boolean.TRUE.equals(token.getIsGuest())) {
+            return new String[]{
+                    token.getGuestEmail(),
+                    token.getGuestPhone(),
+                    token.getUserName() != null && !token.getUserName().isBlank() ? token.getUserName() : "Customer"
+            };
+        }
+        if (token.getUserId() != null) {
+            User user = userRepository.findById(token.getUserId()).orElse(null);
+            if (user != null) {
+                String name = (token.getUserName() != null && !token.getUserName().isBlank())
+                        ? token.getUserName()
+                        : (user.getName() != null ? user.getName() : "Customer");
+                return new String[]{user.getEmail(), user.getPhoneNumber(), name};
+            }
+        }
+        return new String[]{null, null, token.getUserName() != null ? token.getUserName() : "Customer"};
+    }
+
+    private void sendTokenGeneratedNotifications(Queue queue, Place place, QueueToken token, int position) {
+        String[] contact = resolveRecipientContact(token);
+        String email = contact[0];
+        String phone = contact[1];
+        String customerName = contact[2];
+        String shortId = shortTokenId(token.getTokenId());
+        String queueName = queue.getServiceName() != null ? queue.getServiceName() : "Queue";
+        String placeName = place != null && place.getName() != null ? place.getName() : queueName;
+        String providerName = resolveQueueProviderName(queue);
+        String currentServing = formatCurrentServingForMessage(queue);
+        int perTokenMinutes = getPerTokenServiceMinutes(queue);
+        int peopleAhead = Math.max(position - 1, 0);
+        int estimatedWait = peopleAhead * perTokenMinutes;
+        String trackingUrl = resolveTrackingUrl(queue, place, token);
+
+        if (emailService != null && email != null && !email.isBlank()) {
+            try {
+                emailService.sendTokenGeneratedEmail(
+                        email, customerName, shortId, queueName, placeName, providerName,
+                        currentServing, perTokenMinutes, position, peopleAhead, estimatedWait, trackingUrl
+                );
+            } catch (Exception e) {
+                log.warn("Token generated email failed for {}: {}", shortId, e.getMessage());
+            }
+        }
+        if (smsService != null && phone != null && !phone.isBlank()) {
+            try {
+                smsService.sendTokenGeneratedSms(
+                        phone, customerName, shortId, queueName, placeName,
+                        currentServing, perTokenMinutes, position, trackingUrl
+                );
+            } catch (Exception e) {
+                log.warn("Token generated SMS failed for {}: {}", shortId, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Notifies the #1 waiting token (1 token before serving / next turn) via Email and SMS
+     * exactly once. Returns true if the token's nextTurnNotified flag was updated.
+     */
+    private boolean notifyNextInLineIfNeeded(Queue queue, Place place) {
+        List<QueueToken> waiting = sortedWaitingTokens(queue);
+        if (waiting.isEmpty()) {
+            return false;
+        }
+        QueueToken next = waiting.get(0);
+        if (Boolean.TRUE.equals(next.getNextTurnNotified())) {
+            return false;
+        }
+
+        String[] contact = resolveRecipientContact(next);
+        String email = contact[0];
+        String phone = contact[1];
+        String customerName = contact[2];
+        String shortId = shortTokenId(next.getTokenId());
+        String queueName = queue.getServiceName() != null ? queue.getServiceName() : "Queue";
+        String placeName = place != null && place.getName() != null ? place.getName() : queueName;
+        String providerName = resolveQueueProviderName(queue);
+        String currentServing = formatCurrentServingForMessage(queue);
+        int perTokenMinutes = getPerTokenServiceMinutes(queue);
+        String trackingUrl = resolveTrackingUrl(queue, place, next);
+
+        boolean hasContact = (email != null && !email.isBlank()) || (phone != null && !phone.isBlank());
+        if (!hasContact) {
+            return false;
+        }
+
+        if (emailService != null && email != null && !email.isBlank()) {
+            try {
+                emailService.sendNextTurnEmail(
+                        email, customerName, shortId, queueName, placeName,
+                        providerName, currentServing, perTokenMinutes, trackingUrl
+                );
+            } catch (Exception e) {
+                log.warn("Next turn email failed for {}: {}", shortId, e.getMessage());
+            }
+        }
+        if (smsService != null && phone != null && !phone.isBlank()) {
+            try {
+                smsService.sendNextTurnSms(
+                        phone, customerName, shortId, queueName, placeName,
+                        currentServing, perTokenMinutes, trackingUrl
+                );
+            } catch (Exception e) {
+                log.warn("Next turn SMS failed for {}: {}", shortId, e.getMessage());
+            }
+        }
+        next.setNextTurnNotified(true);
+        return true;
+    }
+
+    private void sendTokenCompletedNotifications(Queue queue, Place place, QueueToken token) {
+        String[] contact = resolveRecipientContact(token);
+        String email = contact[0];
+        String phone = contact[1];
+        String customerName = contact[2];
+        String shortId = shortTokenId(token.getTokenId());
+        String queueName = queue.getServiceName() != null ? queue.getServiceName() : "Queue";
+        String placeName = place != null && place.getName() != null ? place.getName() : queueName;
+        String providerName = resolveQueueProviderName(queue);
+        String completedAt = token.getCompletedAt() != null
+                ? token.getCompletedAt().format(COMPLETED_TIME_FORMATTER)
+                : LocalDateTime.now().format(COMPLETED_TIME_FORMATTER);
+        String appUrl = (frontendUrl == null || frontendUrl.isBlank()) ? "https://localhost:5173" : frontendUrl.trim();
+
+        if (emailService != null && email != null && !email.isBlank()) {
+            try {
+                emailService.sendTokenCompletedEmail(
+                        email, customerName, shortId, queueName, placeName, providerName, completedAt, appUrl
+                );
+            } catch (Exception e) {
+                log.warn("Token completed email failed for {}: {}", shortId, e.getMessage());
+            }
+        }
+        if (smsService != null && phone != null && !phone.isBlank()) {
+            try {
+                smsService.sendTokenCompletedSms(phone, customerName, shortId, queueName, placeName);
+            } catch (Exception e) {
+                log.warn("Token completed SMS failed for {}: {}", shortId, e.getMessage());
+            }
+        }
+    }
 
     private static final String GUEST_ID_PREFIX = "GUEST-";
 
@@ -188,6 +374,7 @@ public class QueueService {
                             .waitingCount((int) waiting)
                             .inServiceCount((int) inService)
                             .estimatedWaitTime(computeEstimatedWaitMinutes(q))
+                            .perTokenMinutes(getPerTokenServiceMinutes(q))
                             .nowServingToken(findNowServingToken(q))
                             .maxCapacity(q.getMaxCapacity())
                             .emergencySupport(Boolean.TRUE.equals(q.getEmergencySupport()))
@@ -339,6 +526,7 @@ public class QueueService {
                 .waitingCount((int) waiting)
                 .inServiceCount((int) inService)
                 .estimatedWaitTime(computeEstimatedWaitMinutes(queue))
+                .perTokenMinutes(getPerTokenServiceMinutes(queue))
                 .nowServingToken(findNowServingToken(queue))
                 .maxCapacity(queue.getMaxCapacity())
                 .emergencySupport(Boolean.TRUE.equals(queue.getEmergencySupport()))
@@ -497,6 +685,17 @@ public class QueueService {
         Queue updatedQueue = queueRepository.save(queue);
         broadcastQueueUpdate(queue.getId(), updatedQueue);
 
+        GuestTokenResponse response = buildGuestTokenResponse(updatedQueue, place, token, true);
+        int position = response.getPosition() != null ? response.getPosition() : 1;
+
+        // 1) Always send Token Generated confirmation (shows currently serving OR "Queue has not started yet" + 1-token time)
+        sendTokenGeneratedNotifications(updatedQueue, place, token, position);
+
+        // 2) If this customer is ALSO the very next turn (#1 waiting), send Next Turn email & SMS too!
+        if (notifyNextInLineIfNeeded(updatedQueue, place)) {
+            updatedQueue = queueRepository.save(updatedQueue);
+        }
+
         Map<String, Object> auditDetails = new HashMap<>();
         auditDetails.put("queueId", queue.getId());
         auditDetails.put("placeId", place != null ? place.getId() : queue.getPlaceId());
@@ -504,7 +703,7 @@ public class QueueService {
         auditDetails.put("entrySource", entrySource);
         auditLogService.logEvent("GUEST_QUEUE_JOIN", "Guest joined queue via QR code", auditDetails);
 
-        return buildGuestTokenResponse(updatedQueue, place, token, true);
+        return response;
     }
 
     /** Public live ticket status lookup for a guest token at the scanned place. */
@@ -604,6 +803,14 @@ public class QueueService {
         queue.setEstimatedWaitTime(computeEstimatedWaitMinutes(queue));
         Queue updatedQueue = queueRepository.save(queue);
         broadcastQueueUpdate(queue.getId(), updatedQueue);
+
+        Place place = safeGetPlace(updatedQueue.getPlaceId());
+        GuestTokenResponse resp = buildGuestTokenResponse(updatedQueue, place, token, false);
+        int position = resp.getPosition() != null ? resp.getPosition() : 1;
+        sendTokenGeneratedNotifications(updatedQueue, place, token, position);
+        if (notifyNextInLineIfNeeded(updatedQueue, place)) {
+            queueRepository.save(updatedQueue);
+        }
 
         Map<String, Object> auditDetails = new HashMap<>();
         auditDetails.put("queueId", queueId);
@@ -1096,6 +1303,7 @@ public class QueueService {
                 .filter(t -> TokenStatus.IN_SERVICE.toString().equals(t.getStatus()))
                 .findFirst();
 
+        Place place = safeGetPlace(queue.getPlaceId());
         previousInService.ifPresent(inServiceToken -> {
             inServiceToken.setStatus(TokenStatus.COMPLETED.toString());
             inServiceToken.setCompletedAt(LocalDateTime.now());
@@ -1103,6 +1311,7 @@ public class QueueService {
 
             // Clear the user's active token if registered (skip guest/walk-in tokens)
             clearUserActiveTokenIfRegistered(inServiceToken.getUserId());
+            sendTokenCompletedNotifications(queue, place, inServiceToken);
         });
 
         // Find next waiting token (with highest priority)
@@ -1115,6 +1324,9 @@ public class QueueService {
             token.setStatus(TokenStatus.IN_SERVICE.toString());
             token.setServedAt(LocalDateTime.now());
 
+            // Notify whoever just moved to #1 waiting (next turn after the newly serving token)
+            notifyNextInLineIfNeeded(queue, place);
+
             Queue updatedQueue = queueRepository.save(queue);
             broadcastQueueUpdate(queueId, updatedQueue);
             log.info("Token {} moved to IN_SERVICE", token.getTokenId());
@@ -1125,6 +1337,12 @@ public class QueueService {
             auditLogService.logEvent("TOKEN_SERVED", "Token moved to IN_SERVICE", details);
 
 
+            return updatedQueue;
+        }
+
+        if (previousInService.isPresent()) {
+            Queue updatedQueue = queueRepository.save(queue);
+            broadcastQueueUpdate(queueId, updatedQueue);
             return updatedQueue;
         }
 
@@ -1339,6 +1557,10 @@ public class QueueService {
 
         clearUserActiveTokenIfRegistered(token.getUserId());
 
+        Place place = safeGetPlace(queue.getPlaceId());
+        sendTokenCompletedNotifications(queue, place, token);
+        notifyNextInLineIfNeeded(queue, place);
+
         Queue updatedQueue = queueRepository.save(queue);
         broadcastQueueUpdate(queueId, updatedQueue);
 
@@ -1422,6 +1644,7 @@ public class QueueService {
             // For pending tokens, no user state to clear (they never became active)
         }
 
+        notifyNextInLineIfNeeded(queue, safeGetPlace(queue.getPlaceId()));
         Queue updatedQueue = queueRepository.save(queue);
         broadcastQueueUpdate(queueId, updatedQueue);
         log.info("Token {} cancelled", tokenId);
@@ -1444,7 +1667,11 @@ public class QueueService {
         queue.setTokens(newTokens);
         newTokens.stream()
                 .filter(t -> "WAITING".equals(t.getStatus()))
-                .forEach(t -> t.setNotificationSent(false));
+                .forEach(t -> {
+                    t.setNotificationSent(false);
+                    t.setNextTurnNotified(false);
+                });
+        notifyNextInLineIfNeeded(queue, safeGetPlace(queue.getPlaceId()));
         Queue updatedQueue = queueRepository.save(queue);
         broadcastQueueUpdate(queueId, updatedQueue);
 

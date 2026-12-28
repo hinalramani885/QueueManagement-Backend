@@ -63,6 +63,9 @@ public class QueueToken {
     @Field("notificationSent")
     private Boolean notificationSent = false;
 
+    @Field("nextTurnNotified")
+    private Boolean nextTurnNotified = false;
+
     @Field("cancellationReason")
     private String cancellationReason;
 
