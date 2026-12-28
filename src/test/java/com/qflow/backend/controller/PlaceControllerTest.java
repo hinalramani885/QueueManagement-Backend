@@ -68,6 +68,9 @@ class PlaceControllerTest {
     @MockitoBean
     private com.qflow.backend.service.QueueService queueService;
 
+    @MockitoBean
+    private com.qflow.backend.service.FileStorageService fileStorageService;
+
     @Autowired
     private ObjectMapper objectMapper;
 
@@ -621,5 +624,63 @@ class PlaceControllerTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.shortTokenId").value("T-001"))
                 .andExpect(jsonPath("$.customerName").value("Rahul Patel"));
+    }
+
+    @Test
+    void authenticatedUserJoiningViaPlaceQrLinksUserId() throws Exception {
+        com.qflow.backend.dto.GuestTokenResponse ticket = com.qflow.backend.dto.GuestTokenResponse.builder()
+                .tokenId("q1-T-002")
+                .shortTokenId("T-002")
+                .queueId("q1")
+                .placeName("Provider Clinic")
+                .customerName("Nensi Patel")
+                .status("WAITING")
+                .position(1)
+                .build();
+        when(queueService.addGuestTokenByPlaceQr(eq("QR1234567890ABCD"), any(), eq("user-123"))).thenReturn(ticket);
+
+        String body = """
+                {
+                  "queueId": "q1",
+                  "name": "Nensi Patel",
+                  "phone": "9876543210",
+                  "email": "nensi@example.com"
+                }
+                """;
+        mockMvc.perform(post("/api/places/qr/QR1234567890ABCD/join")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("user-123").roles("USER"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.shortTokenId").value("T-002"));
+    }
+
+    @Test
+    void placeQrJoinRejectsInvalidMobileNumber() throws Exception {
+        String body = """
+                {
+                  "queueId": "q1",
+                  "name": "Rahul Patel",
+                  "phone": "5876543210",
+                  "email": "rahul@example.com"
+                }
+                """;
+        mockMvc.perform(post("/api/places/qr/QR1234567890ABCD/join")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.phone").value("Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9"));
+    }
+
+    @Test
+    @WithMockUser(username = "admin123", roles = {"ADMIN"})
+    void adminCanUploadPlaceImage() throws Exception {
+        org.springframework.mock.web.MockMultipartFile file = new org.springframework.mock.web.MockMultipartFile(
+                "file", "clinic.png", "image/png", "fake-image-bytes".getBytes());
+        when(fileStorageService.storeFile(any(), eq("place_admin123"))).thenReturn("/uploads/place_admin123_1.png");
+
+        mockMvc.perform(multipart("/api/places/upload-image").file(file))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.imageUrl").value("/uploads/place_admin123_1.png"));
     }
 }

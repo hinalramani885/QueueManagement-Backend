@@ -22,8 +22,8 @@ public class GuestJoinQrRequest {
     private String name;
 
     @NotBlank(message = "Mobile number is required")
-    @Pattern(regexp = "^[0-9+\\-\\s()]{7,20}$", message = "Please enter a valid mobile number")
-    @Schema(description = "Customer mobile number", example = "9876543210")
+    @Pattern(regexp = "^[6-9]\\d{9}$", message = "Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9")
+    @Schema(description = "Customer mobile number (10 digits starting with 6-9)", example = "9876543210")
     private String phone;
 
     @NotBlank(message = "Email address is required")

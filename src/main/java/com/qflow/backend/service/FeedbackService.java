@@ -10,6 +10,7 @@ import com.qflow.backend.repository.QueueRepository;
 import com.qflow.backend.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
@@ -26,6 +27,7 @@ public class FeedbackService {
     private final UserRepository userRepository;
     private final QueueRepository queueRepository;
 
+    @CacheEvict(value = {"places", "placesByAdmin"}, allEntries = true)
     public Feedback submitFeedback(Feedback feedback) {
         log.info("Attempting to submit feedback for token: {}", feedback.getTokenId());
         try {
