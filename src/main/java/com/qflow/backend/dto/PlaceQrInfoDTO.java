@@ -37,6 +37,7 @@ public class PlaceQrInfoDTO {
         private Integer waitingCount;
         private Integer inServiceCount;
         private Integer estimatedWaitTime;
+        private Integer perTokenMinutes;
         private String nowServingToken;
         private Integer maxCapacity;
         private Boolean emergencySupport;

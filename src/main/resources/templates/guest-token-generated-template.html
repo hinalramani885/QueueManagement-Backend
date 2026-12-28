@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QFlow – Token Confirmed</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f7fc; font-family:'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f4f7fc;">
+    <tr>
+        <td align="center" style="padding:36px 16px;">
+            <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px; width:100%; background-color:#ffffff; border-radius:24px; box-shadow:0 16px 36px -14px rgba(11,58,126,0.18); overflow:hidden;">
+                <!-- Header -->
+                <tr>
+                    <td style="background:linear-gradient(135deg, #0b3a7e, #1f7ae0); padding:30px 28px; text-align:center;">
+                        <h1 style="margin:0; font-size:28px; font-weight:800; color:#ffffff; letter-spacing:-0.4px;">QFlow</h1>
+                        <p style="margin:6px 0 0 0; font-size:13px; color:rgba(255,255,255,0.9); letter-spacing:0.6px; text-transform:uppercase;">Token Confirmation</p>
+                    </td>
+                </tr>
+                <!-- Body -->
+                <tr>
+                    <td style="padding:32px 28px;">
+                        <p style="margin:0 0 8px 0; font-size:16px; color:#334155;">Hello <strong>{{CUSTOMER_NAME}}</strong>,</p>
+                        <p style="margin:0 0 22px 0; font-size:15px; line-height:1.55; color:#475569;">
+                            Your QR queue token has been generated successfully for <strong>{{QUEUE_NAME}}</strong> at <strong>{{PLACE_NAME}}</strong>.
+                        </p>
+
+                        <!-- Token Number Highlight -->
+                        <div style="background:#eff6ff; border:2px solid #93c5fd; border-radius:18px; padding:22px; text-align:center; margin-bottom:22px;">
+                            <div style="font-size:11px; font-weight:700; color:#1e40af; text-transform:uppercase; letter-spacing:1.2px;">Your Token Number</div>
+                            <div style="font-size:44px; font-weight:900; color:#0b3a7e; letter-spacing:2px; margin:6px 0;">{{TOKEN_ID}}</div>
+                            <div style="font-size:13px; color:#475569;">Provider: <strong>{{PROVIDER_NAME}}</strong></div>
+                        </div>
+
+                        <!-- Live Queue Details -->
+                        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate; border-spacing:0 8px; font-size:14px; color:#334155;">
+                            <tr>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:10px 0 0 10px; border:1px solid #e2e8f0; border-right:none; color:#64748b;">Currently Serving</td>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:0 10px 10px 0; border:1px solid #e2e8f0; border-left:none; text-align:right; font-weight:700; color:#0b3a7e;">{{CURRENT_SERVING}}</td>
+                            </tr>
+                            <tr>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:10px 0 0 10px; border:1px solid #e2e8f0; border-right:none; color:#64748b;">Estimated Time (1 Token)</td>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:0 10px 10px 0; border:1px solid #e2e8f0; border-left:none; text-align:right; font-weight:700; color:#1f7ae0;">{{PER_TOKEN_MINUTES}} min</td>
+                            </tr>
+                            <tr>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:10px 0 0 10px; border:1px solid #e2e8f0; border-right:none; color:#64748b;">Your Position</td>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:0 10px 10px 0; border:1px solid #e2e8f0; border-left:none; text-align:right; font-weight:700; color:#0f172a;">#{{POSITION}} ({{PEOPLE_AHEAD}} ahead)</td>
+                            </tr>
+                            <tr>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:10px 0 0 10px; border:1px solid #e2e8f0; border-right:none; color:#64748b;">Estimated Wait</td>
+                                <td style="padding:12px 14px; background:#f8fafc; border-radius:0 10px 10px 0; border:1px solid #e2e8f0; border-left:none; text-align:right; font-weight:700; color:#0f172a;">~{{ESTIMATED_WAIT}} min</td>
+                            </tr>
+                        </table>
+
+                        <div style="text-align:center; margin:26px 0 14px 0;">
+                            <a href="{{LIVE_TRACKING_LINK}}" style="display:inline-block; background:linear-gradient(135deg, #0b3a7e, #1f7ae0); color:#ffffff; font-size:15px; font-weight:700; text-decoration:none; padding:14px 30px; border-radius:50px;">Track Live Status &rarr;</a>
+                        </div>
+                        <p style="margin:0; font-size:12.5px; color:#64748b; text-align:center;">
+                            We will notify you again when you are the next turn.
+                        </p>
+                    </td>
+                </tr>
+                <!-- Footer -->
+                <tr>
+                    <td style="background:#f8fafc; padding:20px 28px; text-align:center; border-top:1px solid #e2e8f0;">
+                        <p style="margin:0 0 6px 0; font-size:12.5px; color:#64748b;">Need help? Contact <a href="mailto:{{SUPPORT_EMAIL}}" style="color:#1f7ae0; text-decoration:none;">{{SUPPORT_EMAIL}}</a></p>
+                        <p style="margin:0; font-size:12px; color:#94a3b8;">&copy; 2026 QFlow – Smart Queue Management</p>
+                    </td>
+                </tr>
+            </table>
+        </td>
+    </tr>
+</table>
+</body>
+</html>
