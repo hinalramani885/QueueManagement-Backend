@@ -140,8 +140,8 @@ public class PlaceService {
         place.setAdminId(placeDTO.getAdminId());
         place.setImageUrls(placeDTO.getImageUrls());
         place.setDescription(placeDTO.getDescription());
-        place.setRating(placeDTO.getRating() != null ? placeDTO.getRating() : 0.0);
-        place.setTotalRatings(placeDTO.getTotalRatings() != null ? placeDTO.getTotalRatings() : 0);
+        place.setRating(0.0);
+        place.setTotalRatings(0);
         place.setContactInfo(placeDTO.getContactInfo());
         place.setBusinessHours(placeDTO.getBusinessHours());
         place.setIsActive(placeDTO.getIsActive() != null ? placeDTO.getIsActive() : true);
@@ -218,8 +218,6 @@ public class PlaceService {
         }
         if (placeDTO.getImageUrls() != null) place.setImageUrls(placeDTO.getImageUrls());
         if (placeDTO.getDescription() != null) place.setDescription(placeDTO.getDescription());
-        if (placeDTO.getRating() != null) place.setRating(placeDTO.getRating());
-        if (placeDTO.getTotalRatings() != null) place.setTotalRatings(placeDTO.getTotalRatings());
         if (placeDTO.getContactInfo() != null) {
             validateContactPhone(placeDTO.getContactInfo());
             place.setContactInfo(placeDTO.getContactInfo());

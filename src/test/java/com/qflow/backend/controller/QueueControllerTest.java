@@ -346,4 +346,47 @@ class QueueControllerTest {
                 .andExpect(jsonPath("$.shortTokenId").value("T-001"))
                 .andExpect(jsonPath("$.customerName").value("Asha Rao"));
     }
+
+    @Test
+    void authenticatedUserJoiningViaQueueQrLinksUserId() throws Exception {
+        GuestTokenResponse ticket = GuestTokenResponse.builder()
+                .tokenId("queue123-T-002")
+                .shortTokenId("T-002")
+                .queueId(queueId)
+                .customerName("Nensi Patel")
+                .status("WAITING")
+                .position(1)
+                .build();
+        when(queueService.addGuestTokenByQueueQr(eq("QUEUEQR123456789"), any(), eq("user-123"))).thenReturn(ticket);
+
+        String body = """
+                {
+                  "name": "Nensi Patel",
+                  "phone": "9876543210",
+                  "email": "nensi@example.com"
+                }
+                """;
+        mockMvc.perform(post("/api/queues/qr/QUEUEQR123456789/join")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("user-123").roles("USER"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.shortTokenId").value("T-002"));
+    }
+
+    @Test
+    void queueQrJoinRejectsInvalidMobileNumber() throws Exception {
+        String body = """
+                {
+                  "name": "Asha Rao",
+                  "phone": "12345",
+                  "email": "asha@example.com"
+                }
+                """;
+        mockMvc.perform(post("/api/queues/qr/QUEUEQR123456789/join")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors.phone").value("Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9"));
+    }
 }

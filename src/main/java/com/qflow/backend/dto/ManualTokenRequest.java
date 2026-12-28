@@ -18,8 +18,8 @@ public class ManualTokenRequest {
     @Schema(description = "Customer full name", example = "Amit Sharma")
     private String name;
 
-    @Pattern(regexp = "^$|^[0-9+\\-\\s()]{7,20}$", message = "Please enter a valid mobile number")
-    @Schema(description = "Optional mobile number (for walk-ins with no phone)")
+    @Pattern(regexp = "^$|^[6-9]\\d{9}$", message = "Phone number must be a valid 10-digit number starting with 6, 7, 8, or 9")
+    @Schema(description = "Optional mobile number (10 digits starting with 6-9, for walk-ins with no phone)", example = "9876543210")
     private String phone;
 
     @Email(message = "Please enter a valid email address")

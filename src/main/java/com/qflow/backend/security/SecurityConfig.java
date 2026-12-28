@@ -217,6 +217,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/services/admin/**").hasRole("ADMIN")
                         // Admin endpoints
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/places/upload-image").hasAnyRole("ADMIN", "PROVIDER")
                         .requestMatchers(HttpMethod.POST, "/api/places").hasAnyRole("ADMIN", "PROVIDER")
                         .requestMatchers(HttpMethod.PUT, "/api/places/**").hasAnyRole("ADMIN", "PROVIDER")
                         .requestMatchers(HttpMethod.DELETE, "/api/places/**").hasAnyRole("ADMIN", "PROVIDER")

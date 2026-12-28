@@ -699,12 +699,16 @@ public class QueueController {
     }
 
     @PostMapping("/qr/{qrToken}/join")
-    @Operation(summary = "Join a specific queue as a guest via queue QR code (public)")
+    @Operation(summary = "Join a specific queue as a guest or logged-in user via queue QR code (public)")
     public ResponseEntity<?> joinQueueByQueueQr(
             @PathVariable String qrToken,
-            @Valid @RequestBody GuestJoinQrRequest request) {
+            @Valid @RequestBody GuestJoinQrRequest request,
+            Authentication authentication) {
         try {
-            GuestTokenResponse ticket = queueService.addGuestTokenByQueueQr(qrToken, request);
+            String authenticatedUserId = resolveAuthenticatedUserId(authentication);
+            GuestTokenResponse ticket = authenticatedUserId != null
+                    ? queueService.addGuestTokenByQueueQr(qrToken, request, authenticatedUserId)
+                    : queueService.addGuestTokenByQueueQr(qrToken, request);
             return ResponseEntity.status(HttpStatus.CREATED).body(ticket);
         } catch (ResourceNotFoundException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
@@ -717,6 +721,19 @@ public class QueueController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("message", "Failed to generate token. Please try again."));
         }
+    }
+
+    private String resolveAuthenticatedUserId(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return null;
+        }
+        boolean isUser = authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_USER".equals(a.getAuthority()));
+        if (!isUser) {
+            return null;
+        }
+        String name = authentication.getName();
+        return (name != null && !name.isBlank() && !"anonymousUser".equals(name)) ? name : null;
     }
 
     @GetMapping("/qr/{qrToken}/ticket/{tokenId}")

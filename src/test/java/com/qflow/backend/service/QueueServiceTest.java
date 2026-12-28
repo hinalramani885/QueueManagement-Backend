@@ -1063,4 +1063,47 @@ class QueueServiceTest {
         assertEquals("Dr. Mehta", resp.getProviderName());
         assertEquals("QR_GUEST", resp.getEntrySource());
     }
+
+    @Test
+    void addGuestTokenByQueueQr_LoggedInUserLinksUserIdAndAllowsTicketCodeCancel() {
+        Place place = new Place();
+        place.setId(placeId);
+        place.setName("Dental Studio");
+        place.setIsActive(true);
+
+        testQueue.setPlaceId(placeId);
+        testQueue.setQrToken("QUEUEQRTOKEN5678");
+        testQueue.setIsActive(true);
+        testQueue.setTokenCounter(0);
+
+        GuestJoinQrRequest req = new GuestJoinQrRequest();
+        req.setName("Nensi Patel");
+        req.setPhone("9876543210");
+        req.setEmail("nensi@example.com");
+
+        when(queueRepository.findByQrToken("QUEUEQRTOKEN5678")).thenReturn(Optional.of(testQueue));
+        when(placeService.getPlaceById(placeId)).thenReturn(place);
+        when(queueRepository.save(any(Queue.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findById(providerId)).thenReturn(Optional.of(User.builder().id(providerId).name("Dr. Mehta").build()));
+
+        GuestTokenResponse resp = queueService.addGuestTokenByQueueQr("QUEUEQRTOKEN5678", req, "user-123");
+
+        assertEquals(1, testQueue.getTokens().size());
+        QueueToken saved = testQueue.getTokens().get(0);
+        assertEquals("user-123", saved.getUserId());
+        assertFalse(saved.getIsGuest());
+        assertNotNull(resp.getTicketCode());
+
+        // Duplicate active token for same logged-in user is rejected even with different phone/email
+        GuestJoinQrRequest secondReq = new GuestJoinQrRequest();
+        secondReq.setName("Nensi Patel");
+        secondReq.setPhone("8765432109");
+        secondReq.setEmail("other@example.com");
+        assertThrows(UserAlreadyInQueueException.class,
+                () -> queueService.addGuestTokenByQueueQr("QUEUEQRTOKEN5678", secondReq, "user-123"));
+
+        // Ticket-code cancel still works for linked QR token
+        GuestTokenResponse cancelled = queueService.cancelGuestTokenByQueueQr("QUEUEQRTOKEN5678", saved.getTokenId(), resp.getTicketCode());
+        assertEquals("CANCELLED", cancelled.getStatus());
+    }
 }

@@ -17,6 +17,7 @@ import com.qflow.backend.security.annotations.AdminOnly;
 import com.qflow.backend.security.annotations.AdminOrProviderOnly;
 import com.qflow.backend.security.annotations.ProviderOnly;
 import com.qflow.backend.service.CatalogAccessService;
+import com.qflow.backend.service.FileStorageService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -39,6 +40,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Base64;
 import java.util.List;
@@ -57,6 +59,37 @@ public class PlaceController {
     private final CatalogAccessService catalogAccessService;
     private final QRCodeService qrCodeService;
     private final QueueService queueService;
+    private final FileStorageService fileStorageService;
+
+    private static final long MAX_PLACE_IMAGE_BYTES = 5L * 1024 * 1024;
+
+    @PostMapping(value = "/upload-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @AdminOrProviderOnly
+    @Operation(summary = "Upload a place image", description = "Uploads an image file (max 5 MB) for use on a place.")
+    @ApiResponse(responseCode = "200", description = "Image uploaded successfully")
+    @ApiResponse(responseCode = "400", description = "Invalid or empty image file")
+    public ResponseEntity<?> uploadPlaceImage(@RequestParam("file") MultipartFile file) {
+        CatalogAccessService.Actor actor = currentActor();
+        if (actor == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Unauthorized"));
+        }
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Please select an image file to upload."));
+        }
+        if (file.getSize() > MAX_PLACE_IMAGE_BYTES) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Image size must be 5 MB or less."));
+        }
+        try {
+            String imageUrl = fileStorageService.storeFile(file, "place_" + actor.id());
+            return ResponseEntity.ok(Map.of("imageUrl", imageUrl));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("Failed to upload place image for user {}: {}", actor.id(), e.getMessage(), e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of("message", "Failed to upload image. Please try again."));
+        }
+    }
 
     @PostMapping
     @AdminOrProviderOnly
@@ -234,12 +267,16 @@ public class PlaceController {
     }
 
     @PostMapping("/qr/{qrToken}/join")
-    @Operation(summary = "Join a queue as a guest via place QR code (public)")
+    @Operation(summary = "Join a queue as a guest or logged-in user via place QR code (public)")
     public ResponseEntity<?> joinQueueByPlaceQr(
             @PathVariable String qrToken,
-            @Valid @RequestBody GuestJoinQrRequest request) {
+            @Valid @RequestBody GuestJoinQrRequest request,
+            Authentication authentication) {
         try {
-            GuestTokenResponse ticket = queueService.addGuestTokenByPlaceQr(qrToken, request);
+            String authenticatedUserId = resolveAuthenticatedUserId(authentication);
+            GuestTokenResponse ticket = authenticatedUserId != null
+                    ? queueService.addGuestTokenByPlaceQr(qrToken, request, authenticatedUserId)
+                    : queueService.addGuestTokenByPlaceQr(qrToken, request);
             return ResponseEntity.status(HttpStatus.CREATED).body(ticket);
         } catch (ResourceNotFoundException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", e.getMessage()));
@@ -252,6 +289,19 @@ public class PlaceController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("message", "Failed to generate token. Please try again."));
         }
+    }
+
+    private String resolveAuthenticatedUserId(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return null;
+        }
+        boolean isUser = authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_USER".equals(a.getAuthority()));
+        if (!isUser) {
+            return null;
+        }
+        String name = authentication.getName();
+        return (name != null && !name.isBlank() && !"anonymousUser".equals(name)) ? name : null;
     }
 
     @GetMapping("/qr/{qrToken}/ticket/{tokenId}")

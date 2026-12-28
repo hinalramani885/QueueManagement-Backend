@@ -362,12 +362,18 @@ public class QueueService {
     /** Generates a guest token directly in the queue matching the scanned queue QR token. */
     @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
     public GuestTokenResponse addGuestTokenByQueueQr(String qrToken, GuestJoinQrRequest request) {
+        return addGuestTokenByQueueQr(qrToken, request, null);
+    }
+
+    /** Generates a token directly in the queue matching the scanned queue QR token, linked to the authenticated user when present. */
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public GuestTokenResponse addGuestTokenByQueueQr(String qrToken, GuestJoinQrRequest request, String authenticatedUserId) {
         Queue queue = getQueueByQrToken(qrToken);
         Place place = safeGetPlace(queue.getPlaceId());
         if (place != null && Boolean.FALSE.equals(place.getIsActive())) {
             throw new QueueInactiveException("This place is currently closed.");
         }
-        return addGuestTokenToQueue(place, queue, request, "QR_GUEST");
+        return addGuestTokenToQueue(place, queue, request, "QR_GUEST", authenticatedUserId);
     }
 
     public GuestTokenResponse getGuestTicketStatusByQueueQr(String qrToken, String tokenId) {
@@ -388,8 +394,7 @@ public class QueueService {
                 .filter(t -> Objects.equals(t.getTokenId(), tokenId))
                 .findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Token not found for this queue"));
-        if (!Boolean.TRUE.equals(token.getIsGuest())
-                || ticketCode == null
+        if (ticketCode == null
                 || token.getGuestCancelCode() == null
                 || !token.getGuestCancelCode().equalsIgnoreCase(ticketCode.trim())) {
             throw new AccessDeniedException("Invalid ticket verification code");
@@ -409,6 +414,12 @@ public class QueueService {
     /** Generates a queue token for a guest who scanned a place QR code and submitted name, phone, and email. */
     @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
     public GuestTokenResponse addGuestTokenByPlaceQr(String qrToken, GuestJoinQrRequest request) {
+        return addGuestTokenByPlaceQr(qrToken, request, null);
+    }
+
+    /** Generates a queue token via place QR code, linked to the authenticated user when present. */
+    @CacheEvict(value = {"queues", "queuesByPlace"}, allEntries = true)
+    public GuestTokenResponse addGuestTokenByPlaceQr(String qrToken, GuestJoinQrRequest request, String authenticatedUserId) {
         Place place = placeService.getPlaceByQrToken(qrToken);
         if (Boolean.FALSE.equals(place.getIsActive())) {
             throw new QueueInactiveException("This place is currently closed.");
@@ -421,10 +432,10 @@ public class QueueService {
         if (!Objects.equals(queue.getPlaceId(), place.getId())) {
             throw new IllegalArgumentException("Selected queue does not belong to this place.");
         }
-        return addGuestTokenToQueue(place, queue, request, "QR_GUEST");
+        return addGuestTokenToQueue(place, queue, request, "QR_GUEST", authenticatedUserId);
     }
 
-    private GuestTokenResponse addGuestTokenToQueue(Place place, Queue queue, GuestJoinQrRequest request, String entrySource) {
+    private GuestTokenResponse addGuestTokenToQueue(Place place, Queue queue, GuestJoinQrRequest request, String entrySource, String authenticatedUserId) {
         if (!Boolean.TRUE.equals(queue.getIsActive())) {
             throw new QueueInactiveException("This queue is currently paused by the provider.");
         }
@@ -432,11 +443,12 @@ public class QueueService {
         String normalizedPhone = request.getPhone().trim().replaceAll("\\s+", "");
         String normalizedEmail = request.getEmail().trim().toLowerCase();
 
-        // Prevent duplicate active tokens for the same phone or email in this queue
+        // Prevent duplicate active tokens for the same user, phone, or email in this queue
         Optional<QueueToken> existingActive = queue.getTokens().stream()
                 .filter(t -> TokenStatus.WAITING.toString().equals(t.getStatus())
                         || TokenStatus.IN_SERVICE.toString().equals(t.getStatus()))
-                .filter(t -> (t.getGuestPhone() != null && normalizedPhone.equalsIgnoreCase(t.getGuestPhone().replaceAll("\\s+", "")))
+                .filter(t -> (authenticatedUserId != null && Objects.equals(t.getUserId(), authenticatedUserId))
+                        || (t.getGuestPhone() != null && normalizedPhone.equalsIgnoreCase(t.getGuestPhone().replaceAll("\\s+", "")))
                         || (t.getGuestEmail() != null && normalizedEmail.equalsIgnoreCase(t.getGuestEmail())))
                 .findFirst();
 
@@ -459,9 +471,11 @@ public class QueueService {
         queue.setTokenCounter(nextToken);
         String tokenId = queue.getId() + "-T-" + String.format("%03d", nextToken);
 
-        QueueToken token = new QueueToken(tokenId, GUEST_ID_PREFIX + UUID.randomUUID(), request.getName().trim(),
+        boolean isLinkedUser = authenticatedUserId != null && !authenticatedUserId.isBlank();
+        String tokenUserId = isLinkedUser ? authenticatedUserId : GUEST_ID_PREFIX + UUID.randomUUID();
+        QueueToken token = new QueueToken(tokenId, tokenUserId, request.getName().trim(),
                 TokenStatus.WAITING.toString(), LocalDateTime.now());
-        token.setIsGuest(true);
+        token.setIsGuest(!isLinkedUser);
         token.setGuestPhone(request.getPhone().trim());
         token.setGuestEmail(normalizedEmail);
         token.setEntrySource(entrySource);
@@ -519,8 +533,7 @@ public class QueueService {
                     .findFirst();
             if (match.isPresent()) {
                 QueueToken token = match.get();
-                if (!Boolean.TRUE.equals(token.getIsGuest())
-                        || ticketCode == null
+                if (ticketCode == null
                         || token.getGuestCancelCode() == null
                         || !token.getGuestCancelCode().equalsIgnoreCase(ticketCode.trim())) {
                     throw new AccessDeniedException("Invalid ticket verification code");
